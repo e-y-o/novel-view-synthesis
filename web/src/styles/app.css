@@ -662,3 +662,58 @@ a.btn {
 .view-controls input[type="range"] {
   width: 100%;
 }
+
+.pivot-marker {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+  animation: marker-fade 800ms ease-out forwards;
+}
+@keyframes marker-fade {
+  0% {
+    opacity: 1;
+    transform: scale(1.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pivot-marker {
+    animation: none;
+  } /* shown for 800 ms, then removed: no fade */
+}
+.help {
+  position: fixed;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 20;
+  max-width: 24rem;
+  padding: var(--space-3);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.help dl {
+  margin: 0 0 var(--space-2);
+  display: grid;
+  gap: var(--space-1);
+}
+.help dl > div {
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+.help dt {
+  font-weight: 600;
+}
+.help dd {
+  margin: 0;
+  text-align: right;
+}

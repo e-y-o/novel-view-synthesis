@@ -21,6 +21,9 @@ import { GlNotice, clearGlNotice, showResetNotice, showSoftwareNotice } from "./
 export const controllerSignal = signal<CameraController | null>(null);
 export const poseSignal = signal<OrbitParams | null>(null);
 export const pickModeSignal = signal(false);
+/** Where the last pivot was picked (CSS pixels in the canvas), for the fading ring. */
+export const pivotMarker = signal<{ x: number; y: number; n: number } | null>(null);
+let markerCount = 0;
 
 interface Props {
   id: string;
@@ -83,6 +86,15 @@ export function Viewport({ id, filename, meshCols }: Props) {
             logic?.onChange(orbit, camera);
           },
           onCommit: (orbit) => void logic?.onCommit(orbit),
+          onPivotPicked: (x, y) => {
+            const k = el.clientWidth ? el.width / el.clientWidth : 1;
+            markerCount += 1;
+            const n = markerCount;
+            pivotMarker.value = { x: x / k, y: y / k, n };
+            window.setTimeout(() => {
+              if (pivotMarker.value?.n === n) pivotMarker.value = null;
+            }, 800);
+          },
           onPickMode: (on) => {
             pickModeSignal.value = on;
             el.style.cursor = on ? "crosshair" : "grab";
@@ -124,10 +136,18 @@ export function Viewport({ id, filename, meshCols }: Props) {
         const onBlur = (): void => {
           holdCompare.value = false;
         };
+        const onDown = (): void => r.setInteracting(true);
+        const onUp = (): void => r.setInteracting(false);
+        el.addEventListener("pointerdown", onDown);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
         el.addEventListener("keydown", onKeyDown);
         el.addEventListener("keyup", onKeyUp);
         el.addEventListener("blur", onBlur);
         keyCleanup = () => {
+          el.removeEventListener("pointerdown", onDown);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
           el.removeEventListener("keydown", onKeyDown);
           el.removeEventListener("keyup", onKeyUp);
           el.removeEventListener("blur", onBlur);
@@ -222,6 +242,14 @@ export function Viewport({ id, filename, meshCols }: Props) {
         aria-label="3D preview of your photo. Drag to orbit, scroll to zoom, double-click to reset, arrow keys to orbit."
       />
       <GlNotice />
+      {pivotMarker.value && (
+        <span
+          class="pivot-marker"
+          style={{ left: `${pivotMarker.value.x}px`, top: `${pivotMarker.value.y}px` }}
+          data-testid="pivot-marker"
+          aria-hidden="true"
+        />
+      )}
     </>
   );
 }

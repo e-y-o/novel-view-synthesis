@@ -70,6 +70,8 @@ export interface ControllerOptions {
   reducedMotion?: () => boolean;
   /** Called when pick-pivot mode turns on or off (a UI toggle mirrors it). */
   onPickMode?: (on: boolean) => void;
+  /** Called after a successful pivot pick with the canvas pixel (device pixels). */
+  onPivotPicked?: (canvasX: number, canvasY: number) => void;
   /** Depth (metres, source frame) at a canvas pixel, or `null` for sky / unknown. Needed for pivot picking. */
   depthAt?: (canvasX: number, canvasY: number) => number | null;
 }
@@ -106,6 +108,7 @@ export class CameraController {
   private readonly onChange: ControllerOptions["onChange"];
   private readonly onCommit: ControllerOptions["onCommit"];
   private readonly onPickMode: ControllerOptions["onPickMode"];
+  private readonly onPivotPicked: ControllerOptions["onPivotPicked"];
   private depthAt: ControllerOptions["depthAt"];
   private softLimit: SoftLimit = (o) => o;
   private pivotMap: ((z: number) => number) | null = null;
@@ -131,6 +134,7 @@ export class CameraController {
     this.onChange = options.onChange;
     this.onCommit = options.onCommit;
     this.onPickMode = options.onPickMode;
+    this.onPivotPicked = options.onPivotPicked;
     this.depthAt = options.depthAt;
   }
 
@@ -303,6 +307,7 @@ export class CameraController {
     this.setPick(false);
     if (z === null || z === undefined || !(z > 0) || !Number.isFinite(z)) return false;
     this.setPivot(z);
+    this.onPivotPicked?.(x, y);
     return true;
   }
 

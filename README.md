@@ -90,6 +90,9 @@ past photos.
 | Pick the orbit pivot | alt + double-click, "Pick pivot" | `p`, then click |
 | Render full resolution | "Render full resolution" | Enter |
 | Compare with the result | Preview / Result buttons | hold Space |
+| Show the holes overlay | "Show holes" | `H` |
+| Zoom (field of view) and depth strength | sliders; double-click resets | Home resets the focused slider |
+| List of controls | | `?` |
 
 The coverage meter shows how much of the view is hidden behind objects, stretched, or outside the photo. Above 12 %
 the quality may drop; above 25 % large areas would be invented. "Limit moves" makes the view resist moves that would

@@ -9,6 +9,7 @@ uniform int uPass;          // 0: opaque quads (alpha = 1); 1: feathered quads (
 in vec2 vUv;
 flat in float vAlpha;
 in float vFade;
+uniform float uGrain;       // L1 grain, rms in 1/255 levels (0 = off)
 uniform bool uCover;        // coverage mode (hole overlay): write alpha / inside-frame flags instead of colour
 uniform vec2 uImg;
 uniform vec2 uPad;
@@ -36,6 +37,12 @@ void main() {
   }
   if (uPass == 2) {                                            // background layer: always drawn, premultiplied
     vec3 c = texture(uColor, vUv).rgb;
+    if (uGrain > 0.0) {
+      // static noise tied to the L1 texel grid, so it moves with the geometry and never shimmers
+      vec2 q = floor(vUv * uImg);
+      float h = fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453);
+      c += (h - 0.5) * 3.4641 * uGrain / 255.0;       // uniform noise of unit variance is (h - 0.5) * sqrt(12)
+    }
     outColor = vec4(c * vFade, vFade);
     return;
   }

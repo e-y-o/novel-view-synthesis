@@ -12,6 +12,7 @@
  * coordinate mapping.
  */
 import { readCapabilities, type GlCapabilities } from "./capabilities";
+import { QualityController, backingSize } from "./quality";
 import type { CameraSpec } from "../camera";
 import { applyRelief, identityPose } from "../camera";
 import { clipScale, containFit, meshRows, type ContainFit } from "./layout";
@@ -103,6 +104,8 @@ export interface DrawOptions {
   backgroundMode: "layer" | "color";
   /** Share of the pad, counted from its outer edge, over which L1 fades into the backdrop colour. Default 0.1. */
   layerFade: number;
+  /** Static noise on L1 only, rms in 1/255 levels (hides banding in the blurred fill). 0 disables. Default 0.8. */
+  layerGrain: number;
   /** Draw only L1 (debug: peek behind). Ignored without a layer. */
   layerOnly: boolean;
   /**
@@ -128,6 +131,8 @@ export interface RendererStats {
   fps: number;
   /** Number of draws since creation. */
   frames: number;
+  /** Current adaptive render scale (1 unless the frame time forced it down while dragging). */
+  renderScale: number;
 }
 
 /** WebGL2, `texelFetch` or `R16F` textures are unavailable. `message` is meant for the user. */
@@ -158,6 +163,7 @@ const DEFAULTS: DrawOptions = {
   background: [0.14, 0.14, 0.14],
   backgroundMode: "layer",
   layerFade: 0.1,
+  layerGrain: 0.8,
   layerOnly: false,
   showHoles: false,
   fScale: 1,
@@ -219,6 +225,7 @@ const UNIFORMS = [
   "uCover",
   "uRelief",
   "uPivotRef",
+  "uGrain",
 ] as const;
 
 function checkLayer(bg: BackgroundLayerAssets, W: number, H: number): void {
@@ -246,6 +253,8 @@ export class PreviewRenderer {
   private fit: ContainFit | null = null;
   private fixedSize: [number, number] | null = null;
   private layerReady = false;
+  private readonly quality = new QualityController();
+  private adaptive = true;
   private overlay: OverlayResources | null = null;
   private lost = false;
   private onContextEvent: ((state: "lost" | "restored") => void) | null = null;
@@ -270,6 +279,10 @@ export class PreviewRenderer {
     this.raf = 0;
     if (this.timer) this.timer.pending = null;
     this.onContextEvent?.("lost");
+  };
+  /** A hidden tab draws nothing (rAF is paused); coming back draws exactly one frame. */
+  private readonly onVisibility = (): void => {
+    if (document.visibilityState === "visible") this.requestRender();
   };
   private readonly onRestored = (): void => {
     this.lost = false;
@@ -300,6 +313,7 @@ export class PreviewRenderer {
     }
     this.gl = gl;
     canvas.addEventListener("webglcontextlost", this.onLost);
+    document.addEventListener("visibilitychange", this.onVisibility);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
     this.res = this.createResources();
     if (this.debug) {
@@ -509,10 +523,15 @@ export class PreviewRenderer {
   resize(): void {
     const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
     const max = this.gl.getParameter(this.gl.MAX_VIEWPORT_DIMS) as Int32Array;
-    const wanted = this.fixedSize ?? [
-      Math.round(this.canvas.clientWidth * dpr),
-      Math.round(this.canvas.clientHeight * dpr),
-    ];
+    // DPR capped at 2 and the long side at 4096 px; the adaptive scale applies while dragging
+    const [bw, bh] = backingSize(
+      this.canvas.clientWidth,
+      this.canvas.clientHeight,
+      dpr,
+      this.quality.scale,
+      Math.min(max[0] ?? 4096, max[1] ?? 4096),
+    );
+    const wanted = this.fixedSize ?? [bw, bh];
     const w = Math.min(Math.max(1, wanted[0]), max[0] ?? 4096);
     const h = Math.min(Math.max(1, wanted[1]), max[1] ?? 4096);
     if (this.canvas.width !== w) this.canvas.width = w;
@@ -875,6 +894,7 @@ export class PreviewRenderer {
     gl.uniform1f(u.uFar ?? null, this.farPlane(a, 8, 100));
     this.setReliefUniforms(res, a);
     gl.uniform1i(u.uPass ?? null, 2);
+    gl.uniform1f(u.uGrain ?? null, this.options.layerGrain);
   }
 
   private endFrame(query: WebGLQuery | null, t0: number): void {
@@ -889,8 +909,21 @@ export class PreviewRenderer {
     const now = performance.now();
     this.lastDrawMs = now - t0;
     this.frames += 1;
+    const prev = this.frameStamps[this.frameStamps.length - 1];
     this.frameStamps.push(now);
     if (this.frameStamps.length > FRAME_WINDOW) this.frameStamps.shift();
+    if (this.adaptive && prev !== undefined && this.quality.record(now - prev)) this.resize();
+  }
+
+  /** The user started (true) or finished (false) dragging: the adaptive scale only acts while dragging. */
+  setInteracting(on: boolean): void {
+    if (this.quality.setInteracting(on)) this.resize();
+  }
+
+  /** Turn the adaptive render scale off (it stays at 1.0). */
+  setAdaptive(on: boolean): void {
+    this.adaptive = on;
+    if (!on && this.quality.setInteracting(false)) this.resize();
   }
 
   private pollTimer(): void {
@@ -938,7 +971,13 @@ export class PreviewRenderer {
     }
     const samples = [...(this.timer?.samples ?? [])].sort((x, y) => x - y);
     const gpuMs = samples.length ? (samples[Math.floor(samples.length / 2)] as number) : null;
-    return { drawMs: this.lastDrawMs, gpuMs, fps, frames: this.frames };
+    return {
+      drawMs: this.lastDrawMs,
+      gpuMs,
+      fps,
+      frames: this.frames,
+      renderScale: this.quality.scale,
+    };
   }
 
   /** Canvas pixel (device pixels) to preview-image pixel; `null` before assets are loaded. */
@@ -979,6 +1018,7 @@ export class PreviewRenderer {
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.canvas.removeEventListener("webglcontextlost", this.onLost);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.canvas.removeEventListener("webglcontextrestored", this.onRestored);
     const gl = this.gl;
     const res = this.res;

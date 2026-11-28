@@ -45,6 +45,7 @@ const urlOptions: Partial<DrawOptions> = {
   showHoles: flag("holes", false),
   fScale: num("fscale", 1),
   relief: num("relief", 1),
+  layerGrain: num("grain", 0.8),
 };
 if (params.get("bg") === "magenta") urlOptions.background = [1, 0, 1];
 if (params.get("bg") === "gray") urlOptions.background = [0.5, 0.5, 0.5];
@@ -377,6 +378,7 @@ function currentOptions(): DrawOptions {
     showHoles: false,
     fScale: 1,
     relief: 1,
+    layerGrain: 0.8,
     holesFlat: false,
     ...merged,
   };
