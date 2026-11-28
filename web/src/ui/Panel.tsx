@@ -7,7 +7,10 @@ import {
   updateLimitSettings,
 } from "../state/viewer";
 import { HOLE_LEGEND, showHoles, toggleHoles } from "../state/holes";
+import { viewParams } from "../state/viewParams";
+import { defaultView } from "../camera";
 import { CoverageMeter } from "./CoverageMeter";
+import { ViewControls } from "./ViewControls";
 import { RenderPanel } from "./RenderPanel";
 
 interface Props {
@@ -18,6 +21,8 @@ interface Props {
   pickMode: boolean;
   quality: 1 | 2;
   onQuality: (q: 1 | 2) => void;
+  /** 35 mm equivalent focal length from the EXIF chip, for the zoom slider text. */
+  f35?: number | null;
 }
 
 const fmt = (v: number, unit: string): string =>
@@ -32,6 +37,7 @@ export function Panel({
   pickMode,
   quality,
   onQuality,
+  f35,
 }: Props) {
   const disabled = controller === null;
   return (
@@ -39,7 +45,15 @@ export function Panel({
       <section>
         <h2>View</h2>
         <div class="row">
-          <button type="button" class="btn" disabled={disabled} onClick={() => controller?.reset()}>
+          <button
+            type="button"
+            class="btn"
+            disabled={disabled}
+            onClick={() => {
+              controller?.reset();
+              viewParams.value = defaultView(); // the explicit button resets the sliders too
+            }}
+          >
             Reset view
           </button>
           <button
@@ -74,6 +88,7 @@ export function Panel({
             ))}
           </ul>
         )}
+        <ViewControls disabled={disabled} f35={f35} />
         <label class="field">
           <span>Mesh quality</span>
           <select

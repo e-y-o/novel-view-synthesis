@@ -124,16 +124,22 @@ export function safeStem(filename: string, maxLength = 60): string {
   return RESERVED.has(ascii.toLowerCase()) ? `_${ascii}` : ascii;
 }
 
+/** At most two decimals, no trailing zeros: 1.25, 0.5. */
+const num = (x: number): string => String(Math.round(x * 100) / 100);
+
 const signed = (x: number): string =>
   `${x < 0 || Object.is(x, -0) ? "-" : "+"}${Math.abs(x).toFixed(1)}`;
 
 /**
  * `<original-stem>-view-yaw{+5.0}-pitch{+0.0}.png`. Yaw and pitch use the CLI convention (positive yaw moves
  * the camera right, positive pitch up), so the same view can be rendered with `nvs render --yaw 5 --pitch 0`.
+ * `-z1.25` (zoom) and `-d0.5` (depth strength) are appended only when not at their defaults.
  */
-export function downloadName(filename: string, orbit: OrbitParams): string {
+export function downloadName(filename: string, orbit: OrbitParams, view?: ViewParams): string {
   // -0 after rounding is written as +0.0
   const yaw = Math.abs(orbit.yawDeg) < 0.05 ? 0 : orbit.yawDeg;
   const pitch = Math.abs(orbit.pitchDeg) < 0.05 ? 0 : orbit.pitchDeg;
-  return `${safeStem(filename)}-view-yaw${signed(yaw)}-pitch${signed(pitch)}.png`;
+  const z = view && view.fScale !== 1 ? `-z${num(view.fScale)}` : "";
+  const d = view && view.relief !== 1 ? `-d${num(view.relief)}` : "";
+  return `${safeStem(filename)}-view-yaw${signed(yaw)}-pitch${signed(pitch)}${z}${d}.png`;
 }

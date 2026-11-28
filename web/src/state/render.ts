@@ -15,7 +15,7 @@ import {
   type RenderResult,
 } from "../api/render";
 import { describeError, type ErrorInfo } from "../ui/helpers";
-import type { CameraSpec, OrbitParams } from "../camera";
+import type { CameraSpec, OrbitParams, ViewParams } from "../camera";
 
 export interface RenderOutcome {
   result: RenderResult;
@@ -23,6 +23,8 @@ export interface RenderOutcome {
   key: string;
   orbit: OrbitParams;
   options: RenderOptions;
+  /** The virtual camera settings the image was rendered with (file name suffix). */
+  view: ViewParams;
   filename: string;
 }
 
@@ -98,6 +100,7 @@ export async function startRender(
         key,
         orbit: { ...orbit, pan: [orbit.pan[0], orbit.pan[1]] },
         options: { ...options },
+        view: { ...view },
         filename,
       },
       error: null,

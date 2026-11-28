@@ -136,6 +136,7 @@ export function App() {
               pickMode={pickModeSignal.value}
               quality={meshQuality.value}
               onQuality={(q) => (meshQuality.value = q)}
+              f35={v.meta?.exif?.f35 ?? null}
             />
           ) : (
             <aside class="panel" aria-label="Controls">

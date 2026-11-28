@@ -11,6 +11,7 @@ import {
   startRender,
 } from "../state/render";
 import type { CameraController } from "../camera";
+import { viewParams } from "../state/viewParams";
 
 interface Props {
   sessionId: string | null;
@@ -35,7 +36,7 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
   const running = s.status === "running";
   const ready = sessionId !== null && controller !== null;
   const out = s.outcome;
-  const stale = out && pose ? isStale(out.key, poseKey(pose, options)) : false;
+  const stale = out && pose ? isStale(out.key, poseKey(pose, options, viewParams.value)) : false;
 
   const render = (): void => {
     if (!sessionId || !controller) return;
@@ -156,8 +157,8 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
             <a
               class="btn"
               data-testid="download"
-              href={`${out.result.url}?download=1&filename=${encodeURIComponent(downloadName(out.filename, out.orbit))}`}
-              download={downloadName(out.filename, out.orbit)}
+              href={`${out.result.url}?download=1&filename=${encodeURIComponent(downloadName(out.filename, out.orbit, out.view))}`}
+              download={downloadName(out.filename, out.orbit, out.view)}
             >
               Download PNG
             </a>

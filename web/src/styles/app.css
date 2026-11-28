@@ -644,3 +644,21 @@ a.btn {
   opacity: 0.75;
   filter: sepia(1) saturate(6) hue-rotate(290deg);
 }
+
+.view-controls {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-3) 0;
+}
+.view-controls .slider {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: var(--space-2);
+}
+.view-controls .slider-value {
+  font-variant-numeric: tabular-nums;
+}
+.view-controls input[type="range"] {
+  width: 100%;
+}
