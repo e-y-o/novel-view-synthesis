@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, Response
 
 from nvs.api.sessions import ImageTooLarge, Session, SessionStore, UnsupportedImage
 from nvs.api.uploads import read_upload_limited
+from nvs.preview.layout import background_state
 
 LIST_LIMIT = 50
 IMMUTABLE = "private, max-age=31536000, immutable"
@@ -36,6 +37,7 @@ def make_sessions_router(
     max_upload_bytes: int,
     on_created: Callable[[Session], None] | None = None,
     on_deleted: Callable[[str], None] | None = None,
+    on_background: Callable[[str], str] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/sessions")
 
@@ -70,7 +72,17 @@ def make_sessions_router(
     async def get_session(session_id: str) -> dict:
         session = require(session_id)
         meta = await run_in_threadpool(store.meta, session_id) if session.state == "ready" else None
-        return {**_summary(session), "meta": meta}
+        return {**_summary(session), "meta": meta, "background_state": background_state(meta)}
+
+    @router.post("/{session_id}/background", status_code=202)
+    async def backfill_background(session_id: str) -> dict:
+        """Queue the background layer for a ready session (idempotent; coalesced per session)."""
+        session = require(session_id)
+        if session.state != "ready":
+            raise HTTPException(409, "the session is not ready")
+        if on_background is None:
+            raise HTTPException(501, "background layer not available")
+        return {"state": on_background(session_id)}
 
     @router.get("/{session_id}/assets/{name}")
     async def get_asset(session_id: str, name: str, request: Request) -> Response:

@@ -16,12 +16,13 @@ import {
 import type { PreviewMeta } from "../gl/assets";
 import { describeError, sessionHash, validateFile, type ErrorInfo } from "../ui/helpers";
 
-export type Phase = "upload" | "decode" | "intrinsics" | "depth" | "package";
+export type Phase = "upload" | "decode" | "intrinsics" | "depth" | "background" | "package";
 export const PHASES: { id: Phase; label: string }[] = [
   { id: "upload", label: "Uploading" },
   { id: "decode", label: "Reading the photo" },
   { id: "intrinsics", label: "Finding the focal length" },
   { id: "depth", label: "Estimating depth" },
+  { id: "background", label: "Preparing background" },
   { id: "package", label: "Preparing the preview" },
 ];
 

@@ -60,6 +60,8 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
+from nvs.preview.layout import BACKGROUND_VERSION, PAD_FRAC, pad_sizes  # noqa: F401
+
 _Q_BITS = 4096  # quantisation steps of ln z inside the packed key
 _LN_LO, _LN_HI = math.log(1e-3), math.log(1e5)
 _SURFACE_NEAR = 0.15  # an accepted pixel may be this much (in ln) nearer than the edge's near side
@@ -396,7 +398,7 @@ def background_colour_fallback(
 # =====================================================================================================
 @dataclass(frozen=True)
 class PadParams:
-    pad_frac: float = 0.15
+    pad_frac: float = PAD_FRAC
     depth_mode: str = "inv_linear"  # "inv_linear" | "reflect" | "replicate"
     grad_px: int = 16  # window for the inverse-depth gradient
     sigma0_px: float = 2.0  # colour blur at the frame edge
@@ -405,11 +407,6 @@ class PadParams:
     flatten: float = 0.6  # share of the detail replaced by the local mean at the outer border
     min_depth_factor: float = 0.5  # depth clamp: [0.5 * d_min, 4 * p99]
     max_depth_factor: float = 4.0
-
-
-def pad_sizes(width: int, height: int, frac: float = 0.15) -> tuple[int, int]:
-    """``(pad_x, pad_y)`` = ceil(frac * size): the contract in the M3 README."""
-    return math.ceil(frac * width), math.ceil(frac * height)
 
 
 def _box_rows(x: torch.Tensor, n: int) -> torch.Tensor:

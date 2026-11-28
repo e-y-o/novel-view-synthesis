@@ -15,7 +15,7 @@ from pathlib import Path
 from nvs.api.sessions import Session, SessionStore
 from nvs.jobs.events import EventHub
 from nvs.jobs.scheduler import JobHandle, Priority, Scheduler
-from nvs.preview.layout import validate_dir
+from nvs.preview.layout import background_state, validate_dir
 from nvs.worker.protocol import Event
 
 log = logging.getLogger("nvs.api.analysis")
@@ -34,6 +34,7 @@ class AnalysisService:
         self.hub = hub
         self.cache_dir = cache_dir
         self._jobs: dict[str, JobHandle] = {}
+        self._bg_jobs: dict[str, JobHandle] = {}
         self._tasks: set[asyncio.Task] = set()
 
     # -------------------------------------------------------------------------------------------- hooks
@@ -78,10 +79,50 @@ class AnalysisService:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def backfill(self, sid: str) -> str:
+        """Queue the background layer of a ready session. Returns ``"ready"`` (nothing to do), ``"queued"`` or
+        ``"running"`` (a job for this session is already pending: coalesced). Must run on the event loop."""
+        state = background_state(self.store.meta(sid))
+        if state == "ready":
+            return "ready"
+        job = self._bg_jobs.get(sid)
+        if job is not None and not job.done:
+            return "running" if job.state == "running" else "queued"
+        handle = self.scheduler.submit(
+            "background",
+            {"preview_dir": str(self.store.root / sid / "preview")},
+            priority=Priority.ANALYZE,
+            session=sid,
+            coalesce_key=f"background:{sid}",
+        )
+        self._bg_jobs[sid] = handle
+        task = asyncio.get_running_loop().create_task(self._watch_background(sid, handle))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return "queued"
+
+    async def _watch_background(self, sid: str, handle: JobHandle) -> None:
+        outcome = await handle.result()
+        if self._bg_jobs.get(sid) is handle:
+            del self._bg_jobs[sid]
+        if self.store.get(sid) is None:
+            return
+        if outcome.ok:
+            self.hub.publish({"type": "background.ready", "session": sid}, sid)
+        elif outcome.status != "cancelled":
+            err = outcome.error or {}
+            log.warning("background of %s failed: %s (%s)", sid[:12], err.get("code"), err.get("message"))
+            self.hub.publish(
+                {"type": "background.failed", "session": sid, "code": err.get("code", "internal")}, sid
+            )
+
     def on_deleted(self, session_id: str) -> None:
         job = self._jobs.pop(session_id, None)
         if job is not None:
             job.cancel()
+        bg = self._bg_jobs.pop(session_id, None)
+        if bg is not None:
+            bg.cancel()
         self.hub.forget(session_id)
 
     async def close(self) -> None:

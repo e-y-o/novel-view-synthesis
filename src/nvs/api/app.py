@@ -111,7 +111,11 @@ def create_app(
 
     app.include_router(
         make_sessions_router(
-            store, config.max_upload_bytes, on_created or analysis.on_created, analysis.on_deleted
+            store,
+            config.max_upload_bytes,
+            on_created or analysis.on_created,
+            analysis.on_deleted,
+            analysis.backfill,
         )
     )
     app.include_router(make_events_router(hub, store, scheduler))

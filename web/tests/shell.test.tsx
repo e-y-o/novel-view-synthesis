@@ -87,6 +87,7 @@ describe("ProgressView", () => {
       "done",
       "active",
       "todo",
+      "todo",
     ]);
     const bar = screen.getByRole("progressbar", { name: "Estimating depth" });
     expect(bar.getAttribute("aria-valuenow")).toBe("40");

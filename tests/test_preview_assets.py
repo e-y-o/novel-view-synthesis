@@ -23,7 +23,8 @@ from nvs.preview.assets import (
     resample_depth,
     resample_sky,
 )
-from nvs.preview.layout import ASSET_NAMES, validate_dir
+from nvs.preview.layout import ALL_ASSET_NAMES as ASSET_NAMES
+from nvs.preview.layout import validate_dir
 
 FG, BG = 2.0, 6.0
 
@@ -86,7 +87,7 @@ def test_package_files_sizes_and_contract(tmp_path):
         "exif",
         "warnings",
     }
-    assert set(info) == expected_keys and info["schema"] == 1
+    assert set(info) - {"background"} == expected_keys and info["schema"] == 1
     assert info["f_px_preview"] == pytest.approx(info["f_px_source"] * info["scale"], abs=1e-6)
     assert (info["width"], info["height"]) == (2400, 1600)
     assert info["intrinsics"] == {"source": "35mm", "assumed": False, "warnings": ["warn"]}
