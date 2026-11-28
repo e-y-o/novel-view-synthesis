@@ -14,13 +14,15 @@ interface Counts {
   layer: boolean;
 }
 
-const POSES = [
+const POSES: Array<{ yaw: number; pitch: number; fScale?: number }> = [
   { yaw: 10, pitch: 0 },
   { yaw: -10, pitch: 0 },
   { yaw: 0, pitch: 6 },
   { yaw: 0, pitch: -6 },
   { yaw: 10, pitch: 6 },
   { yaw: -10, pitch: -6 },
+  { yaw: 8, pitch: 0, fScale: 0.8 },
+  { yaw: -4, pitch: 6, fScale: 0.8 },
 ];
 
 for (const scene of [
@@ -99,7 +101,7 @@ for (const scene of [
           const W = 640;
           const H = 480;
           nvs.renderer.setFixedSize([W, H]);
-          nvs.renderer.setOptions({ background: [1, 0, 1] });
+          nvs.renderer.setOptions({ background: [1, 0, 1], fScale: p.fScale ?? 1 });
           nvs.controller.setOrbit({
             yawDeg: p.yaw,
             pitchDeg: p.pitch,

@@ -152,6 +152,21 @@ def create_app(
             proc.kill()
             return {"killed": True, "restart": restart}
 
+        @app.post("/api/debug/strip-background/{session_id}")
+        async def debug_strip_background(session_id: str) -> dict:
+            """Turn a session into an M2-era one (no background layer), for the old-session browser test."""
+            import json as _json
+
+            d = store.root / session_id / "preview"
+            if not d.is_dir():
+                raise HTTPException(404, "no such session")
+            for name in ("bg_color.jpg", "bg_depth.f16", "bg_mask.u8"):
+                (d / name).unlink(missing_ok=True)
+            meta = _json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            meta.pop("background", None)
+            (d / "meta.json").write_text(_json.dumps(meta), encoding="utf-8")
+            return {"stripped": True}
+
         @app.post("/api/debug/restart-worker")
         async def debug_restart_worker() -> dict:
             worker.auto_restart = True

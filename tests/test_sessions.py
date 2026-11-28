@@ -145,7 +145,7 @@ def test_assets_content_types_cache_and_etag(client):
     for name, ctype in expected.items():
         r = client.get(f"/api/sessions/{sid}/assets/{name}")
         assert r.status_code == 200 and r.headers["content-type"].startswith(ctype)
-        assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert r.headers["cache-control"] == "no-cache"  # revalidated by ETag (files change on re-analysis)
     r = client.get(f"/api/sessions/{sid}/assets/color.jpg")
     etag = r.headers["etag"]
     assert (

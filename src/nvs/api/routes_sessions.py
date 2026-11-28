@@ -153,7 +153,10 @@ def make_sessions_router(
         if path is None:
             raise HTTPException(404, "no such asset")
         stat = path.stat()
-        headers = {"Cache-Control": IMMUTABLE, "ETag": f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'}
+        # Preview files are replaced (focal length, backfill): always revalidate with the ETag
+        # (a 304 costs nothing on loopback) instead of caching them as immutable.
+        cache = "no-cache"
+        headers = {"Cache-Control": cache, "ETag": f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'}
         if request.headers.get("if-none-match") == headers["ETag"]:
             return Response(status_code=304, headers=headers)
         return FileResponse(
