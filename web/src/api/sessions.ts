@@ -96,3 +96,13 @@ export const requestBackground = (id: string): Promise<{ state: string }> =>
 export const getBackgroundState = async (id: string): Promise<BackgroundState> =>
   (await api<SessionDetail & { background_state: BackgroundState }>(`/api/sessions/${id}`))
     .background_state;
+
+export type IntrinsicsRequest = { focal_35mm: number } | { f_px: number } | { reset: true };
+
+/** Override or reset the focal length; the server re-analyses and publishes `analyze.progress` and `ready`. */
+export const putIntrinsics = (id: string, body: IntrinsicsRequest): Promise<{ state: string }> =>
+  api<{ state: string }>(`/api/sessions/${id}/intrinsics`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });

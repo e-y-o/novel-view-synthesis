@@ -6,6 +6,8 @@ import { batch, signal } from "@preact/signals";
 import { ApiError } from "../api/client";
 import { connectEvents, type EventsConnection, type ServerEvent } from "../api/events";
 import {
+  putIntrinsics,
+  type IntrinsicsRequest,
   deleteSession,
   getSession,
   listSessions,
@@ -191,6 +193,21 @@ async function finishAnalysis(id: string): Promise<void> {
     });
     announcement.value = "Preview ready. Drag to orbit.";
     void loadRecent();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/**
+ * Change the focal length of the open photo. The server re-analyses (a cache hit when that focal length was seen
+ * before) and the usual events bring the viewer back with the new preview. The camera starts again at the
+ * identity pose: metres in the pose depend on depth, which just changed.
+ */
+export async function applyFocalLength(id: string, body: IntrinsicsRequest): Promise<void> {
+  try {
+    await putIntrinsics(id, body);
+    patchView({ state: "analyzing", phase: "decode", pct: 0 });
+    announcement.value = "Applying the focal length. Re-analysing the photo.";
   } catch (e) {
     fail(e);
   }

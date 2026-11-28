@@ -112,6 +112,7 @@ class Session:
     width: int = 0
     height: int = 0
     bytes: int = 0
+    intrinsics_override: dict | None = None  # {"focal_35mm": x} or {"f_px": x}; None = EXIF / estimate
 
     def to_json(self) -> dict:
         return asdict(self)

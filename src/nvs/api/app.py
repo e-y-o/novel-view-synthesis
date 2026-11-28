@@ -116,6 +116,7 @@ def create_app(
             on_created or analysis.on_created,
             analysis.on_deleted,
             analysis.backfill,
+            analysis.reanalyze,
         )
     )
     app.include_router(make_events_router(hub, store, scheduler))

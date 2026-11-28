@@ -61,6 +61,8 @@ def analyze(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
             cache,
             model_name=model if not stub else "stub",
             device=device,
+            override_f_px=payload.get("override_f_px"),
+            override_35mm=payload.get("override_35mm"),
             progress=progress,
             stage=timings.stage,
             check_cancel=ctx.check_cancel,
