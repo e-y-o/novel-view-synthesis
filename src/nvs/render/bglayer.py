@@ -275,18 +275,18 @@ def _fill_pyramid(
         pyr.append(cur)
     out = color.clone()
     lvl = torch.zeros(H, W, dtype=torch.int16, device=color.device)
-    for l in range(p.levels, 0, -1):
-        up = F.interpolate(pyr[l - 1], size=(H, W), mode="bilinear", align_corners=False)[0]
+    for lv in range(p.levels, 0, -1):
+        up = F.interpolate(pyr[lv - 1], size=(H, W), mode="bilinear", align_corners=False)[0]
         wt = up[5]
         ok_w = wt > 0.02
         denom = wt.clamp_min(1e-6)
         mean = up[3] / denom
         var = (up[4] / denom - mean * mean).clamp_min(0)
         ok = ok_w & ((mean - ld_bg).abs() < p.depth_tol) & (var < p.depth_std**2)
-        if l == p.levels:  # coarsest level: accept anything with support so every pixel gets some colour
+        if lv == p.levels:  # coarsest level: accept anything with support so every pixel gets some colour
             ok = ok_w
         out = torch.where(ok[None], up[:3] / denom, out)
-        lvl = torch.where(ok, torch.full_like(lvl, l), lvl)
+        lvl = torch.where(ok, torch.full_like(lvl, lv), lvl)
     return out, lvl
 
 
@@ -372,7 +372,7 @@ def background_colour_fallback(
     val = c * far.float()
     wgt = far.float()
     filled = far.clone()
-    for i in range(int(0.06 * c.shape[2]) * 2 + 4):
+    for _ in range(int(0.06 * c.shape[2]) * 2 + 4):
         num = F.avg_pool2d(val[None], 3, 1, 1)[0] * 9
         den = F.avg_pool2d(wgt[None, None], 3, 1, 1)[0, 0] * 9
         new = m & ~filled & (den > 0)

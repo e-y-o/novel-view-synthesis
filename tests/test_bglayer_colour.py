@@ -3,7 +3,7 @@ import time
 import pytest
 import torch
 import torch.nn.functional as F
-from synth import Box, Plane, Scene, Texture, psnr, render, scene_room, scene_sky_tree, scene_two_layers
+from synth import Box, Plane, Scene, Texture, psnr, render, scene_room, scene_sky_tree
 
 from nvs.core.camera import make_camera
 from nvs.render.bglayer import (
