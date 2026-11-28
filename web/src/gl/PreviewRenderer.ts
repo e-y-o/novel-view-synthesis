@@ -111,6 +111,8 @@ export interface DrawOptions {
    * hole counts as "invented".
    */
   showHoles: boolean;
+  /** `f_target / f_source` (T08): above 1 zooms in, below 1 widens. Default 1. */
+  fScale: number;
   /** Debug: draw the hole classes as flat red (invented) and blue (outside) instead of hatch, for mask tests. */
   holesFlat: boolean;
 }
@@ -156,6 +158,7 @@ const DEFAULTS: DrawOptions = {
   layerFade: 0.1,
   layerOnly: false,
   showHoles: false,
+  fScale: 1,
   holesFlat: false,
 };
 const NEAR = 0.02;
@@ -536,7 +539,7 @@ export class PreviewRenderer {
     const t0 = performance.now();
     const { preview_width: W, preview_height: H, f_px_preview: f } = a.meta;
     const rows = meshRows(this.meshCols, W, H);
-    const [kx, ky] = clipScale(fit, f, this.canvas.width, this.canvas.height);
+    const [kx, ky] = clipScale(fit, f * this.options.fScale, this.canvas.width, this.canvas.height);
     const u = res.uniforms;
     const bg = this.options.background;
 

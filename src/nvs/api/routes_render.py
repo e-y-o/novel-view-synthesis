@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from nvs.api.errors import ApiError
 from nvs.api.sessions import SessionStore
+from nvs.core.view import check_f_scale
 from nvs.jobs.scheduler import JobHandle, JobOutcome, Priority, Scheduler
 from nvs.preview.layout import BACKGROUND_VERSION, background_state
 
@@ -104,10 +105,22 @@ class Orbit(BaseModel):
         return v
 
 
+class ViewBody(BaseModel):
+    """Virtual camera settings that do not move the camera (``f_scale`` T08, ``relief`` T09)."""
+
+    f_scale: float = 1.0
+
+    @field_validator("f_scale")
+    @classmethod
+    def _f_scale(cls, v: float) -> float:
+        return check_f_scale(v)
+
+
 class PoseBody(BaseModel):
     R: list[list[float]]
     t: list[float]
     orbit: Orbit | None = None  # informational (UI display, EXIF note); R and t are authoritative
+    view: ViewBody | None = None  # defaults mean "as in M2"
 
     @field_validator("t")
     @classmethod
@@ -127,6 +140,7 @@ class RenderBody(PoseBody):
 
 class LimitBody(BaseModel):
     orbit: Orbit
+    view: ViewBody | None = None
     max_hole_fraction: float | None = Field(default=None, gt=0.0, le=1.0)
     # The viewer excludes area outside the photo by default: infill cannot invent it well, and a telephoto
     # photo would otherwise hit the limit on out-of-frame area alone. The library default stays True.
@@ -165,6 +179,10 @@ def download_name(requested: str | None, fallback_stem: str, suffix: str) -> str
     return f"{stem[: 120 - len(suffix)]}{suffix}"
 
 
+def _view_payload(view: ViewBody | None) -> dict:
+    return view.model_dump() if view else {}
+
+
 def result_name(body: RenderBody, hole: str) -> str:
     """Content-addressed file name: identical requests map to the same file."""
 
@@ -180,6 +198,7 @@ def result_name(body: RenderBody, hole: str) -> str:
             body.fill_specks,
             body.format,
             BACKGROUND_VERSION if hole == "background" else 0,
+            round(body.view.f_scale, 4) if body.view else 1.0,
         ]
     )
     return f"{hashlib.sha1(key.encode()).hexdigest()[:12]}.{body.format}"
@@ -239,7 +258,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
         require_ready(session_id)
         handle = scheduler.submit(
             "coverage",
-            {**common(session_id), "R": body.R, "t": body.t},
+            {**common(session_id), "R": body.R, "t": body.t, "view": _view_payload(body.view)},
             priority=Priority.INTERACTIVE,
             session=session_id,
             coalesce_key=f"cov:{session_id}",
@@ -257,6 +276,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
                 "orbit": body.orbit.model_dump(),
                 "max_hole_fraction": body.max_hole_fraction,
                 "count_out_of_frame": body.count_out_of_frame,
+                "view": _view_payload(body.view),
             },
             priority=Priority.INTERACTIVE,
             session=session_id,
@@ -297,6 +317,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
                 "size": body.size,
                 "hole": hole,
                 "fill_specks": body.fill_specks,
+                "view": _view_payload(body.view),
                 "name": name,
             },
             priority=Priority.RENDER,

@@ -5,6 +5,7 @@
 import { signal } from "@preact/signals";
 import { ApiError } from "../api/client";
 import { requestBackground } from "../api/sessions";
+import { viewParams } from "./viewParams";
 import {
   buildRenderBody,
   poseKey,
@@ -76,8 +77,9 @@ export async function startRender(
 ): Promise<boolean> {
   if (renderState.value.status === "running") return false;
   const options = renderOptions.value;
-  const body = buildRenderBody(camera, orbit, options);
-  const key = poseKey(orbit, options);
+  const view = viewParams.value;
+  const body = buildRenderBody(camera, orbit, options, view);
+  const key = poseKey(orbit, options, view);
   abort = new AbortController();
   const mine = abort;
   const startedAt = deps.now();

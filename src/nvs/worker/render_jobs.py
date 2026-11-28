@@ -23,6 +23,7 @@ from nvs.cache import DepthCache, cache_key
 from nvs.core.camera import make_camera
 from nvs.core.imageio import LoadedImage, load_image, save_image
 from nvs.core.types import DepthResult
+from nvs.core.view import ViewParams
 from nvs.pipeline import PRECISION
 from nvs.preview.layout import BACKGROUND_VERSION
 from nvs.render.compose import compose_background_layer
@@ -154,12 +155,27 @@ def _sync(device: str) -> None:
         torch.cuda.synchronize()
 
 
+def _view(payload: dict[str, Any]) -> ViewParams:
+    try:
+        return ViewParams.from_dict(payload.get("view"))
+    except (ValueError, TypeError) as e:
+        raise JobError("invalid_request", str(e)) from e
+
+
 def _pose(payload: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.tensor(payload["R"], dtype=torch.float32), torch.tensor(payload["t"], dtype=torch.float32)
 
 
 def compose_background(
-    entry: SessionEntry, session_dir: Path, device: str, rgb, depth, cam, fill_specks_on=True
+    entry: SessionEntry,
+    session_dir: Path,
+    device: str,
+    rgb,
+    depth,
+    cam,
+    fill_specks_on=True,
+    f_src: float | None = None,
+    view: ViewParams | None = None,
 ):
     """Holes of the render from ``cam`` filled with the background layer of the session.
 
@@ -177,6 +193,8 @@ def compose_background(
         (int(meta["preview_width"]), int(meta["preview_height"])),
         float(meta["f_px_preview"]),
         fill_specks_enabled=fill_specks_on,
+        f_src=f_src,
+        f_scale=(view or ViewParams()).f_scale,
     )
 
 
@@ -189,7 +207,7 @@ def coverage(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     _sync(dev)
     t0 = time.perf_counter()
     try:
-        cov = estimate_coverage(entry.depth, entry.f_px, R, t)  # reduces to 0.25 MP internally
+        cov = estimate_coverage(entry.depth, entry.f_px, R, t, view=_view(payload))  # reduces to 0.25 MP
     except ValueError as e:
         raise JobError("invalid_request", str(e)) from e
     _sync(dev)
@@ -214,6 +232,7 @@ def limit(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
             count_out_of_frame=bool(payload.get("count_out_of_frame", True)),
             dolly=float(o.get("dolly", 0.0)),
             pan=(float(o["pan"][0]), float(o["pan"][1])) if o.get("pan") else (0.0, 0.0),
+            view=_view(payload),
         )
     except ValueError as e:
         raise JobError("invalid_request", str(e)) from e
@@ -261,8 +280,9 @@ def render(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     ctx.check_cancel()
 
     R, t = _pose(payload)
+    view = _view(payload)
     try:
-        cam = make_camera(R, t, f_px, W, H)
+        cam = make_camera(R, t, f_px * view.f_scale, W, H)  # the camera carries the *target* focal length
     except ValueError as e:
         raise JobError("invalid_request", str(e)) from e
     mode = payload.get("hole", "alpha")
@@ -270,7 +290,7 @@ def render(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     mask_img = None
     if mode == "background":
         comp = compose_background(
-            entry, session_dir, dev, rgb, depth, cam, bool(payload.get("fill_specks", True))
+            entry, session_dir, dev, rgb, depth, cam, bool(payload.get("fill_specks", True)), f_px, view
         )
         hm = comp.holes
         image = comp.image
@@ -278,10 +298,10 @@ def render(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         timings.update({f"bg_{k}": v for k, v in comp.stats["ms"].items()})
         t0 = stage("compose", t0)
     else:
-        res = splat(rgb, depth, cam, options=SplatOptions(extra_channels=True))
+        res = splat(rgb, depth, cam, options=SplatOptions(extra_channels=True), src_f_px=f_px)
         t0 = stage("splat", t0)
         ctx.check_cancel()
-        hm = classify_holes(res, depth, cam)
+        hm = classify_holes(res, depth, cam, f_src=f_px)
         image = fill_specks(res.image, res.hole, hm.speck) if payload.get("fill_specks", True) else res.image
         t0 = stage("classify", t0)
         hole = hm.classes > 0

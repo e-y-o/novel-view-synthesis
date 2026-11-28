@@ -16,6 +16,7 @@ import torch
 import torch.nn.functional as F
 
 from nvs.core.camera import make_camera, orbit_pose
+from nvs.core.view import ViewParams
 from nvs.render.holes import classify_holes
 from nvs.render.splat import SplatOptions, splat
 
@@ -43,6 +44,7 @@ def estimate_coverage(
     cam_t: torch.Tensor,
     *,
     max_mp: float = 0.25,
+    view: ViewParams | None = None,
 ) -> dict[str, float]:
     """Per-class hole fractions {"disocclusion", "stretch", "out_of_frame", "total"} for a target pose.
 
@@ -51,10 +53,12 @@ def estimate_coverage(
     """
     small, k = _reduce_depth(depth.float(), max_mp)
     h, w = small.shape
-    cam = make_camera(cam_R, cam_t, f_px / k, w, h)
+    f_small = f_px / k
+    f_scale = (view or ViewParams()).f_scale
+    cam = make_camera(cam_R, cam_t, f_small * f_scale, w, h)
     gray = torch.full((3, h, w), 0.5, device=small.device)
-    res = splat(gray, small, cam, options=SplatOptions(extra_channels=True))
-    return classify_holes(res, small, cam).coverage
+    res = splat(gray, small, cam, options=SplatOptions(extra_channels=True), src_f_px=f_small)
+    return classify_holes(res, small, cam, f_src=f_small).coverage
 
 
 @dataclass
@@ -80,6 +84,7 @@ def limit_orbit(
     pan: tuple[float, float] = (0.0, 0.0),
     max_mp: float = 0.25,
     count_out_of_frame: bool = True,
+    view: ViewParams | None = None,
 ) -> LimitResult:
     """Largest ``scale`` in [0, 1] such that ``scale * (yaw, pitch, dolly, pan)`` keeps the total hole
     fraction at or below ``max_hole_fraction``. Out-of-frame holes count unless ``count_out_of_frame`` is
@@ -94,14 +99,15 @@ def limit_orbit(
     h, w = small.shape
     gray = torch.full((3, h, w), 0.5, device=small.device)
     f_small = f_px / k
+    f_scale = (view or ViewParams()).f_scale
 
     def fraction(scale: float) -> float:
         R, t = orbit_pose(
             yaw_deg * scale, pitch_deg * scale, pivot_z, dolly * scale, (pan[0] * scale, pan[1] * scale)
         )
-        cam = make_camera(R, t, f_small, w, h)
-        res = splat(gray, small, cam, options=SplatOptions(extra_channels=True))
-        cov = classify_holes(res, small, cam).coverage
+        cam = make_camera(R, t, f_small * f_scale, w, h)
+        res = splat(gray, small, cam, options=SplatOptions(extra_channels=True), src_f_px=f_small)
+        cov = classify_holes(res, small, cam, f_src=f_small).coverage
         return cov["total"] if count_out_of_frame else cov["total"] - cov["out_of_frame"]
 
     def result(scale: float, frac: float) -> LimitResult:

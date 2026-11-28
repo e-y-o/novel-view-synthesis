@@ -10,6 +10,8 @@
  * (`R: [[..],[..],[..]]`). All maths runs in float64 (JS numbers).
  */
 
+import { viewToJson, type ViewParams } from "./view";
+
 /** A 3-vector: metres for points and translations. */
 export type Vec3 = [number, number, number];
 /** One row of a `Mat3`. */
@@ -58,6 +60,8 @@ export interface PoseJson {
   R: Mat3;
   t: Vec3;
   orbit?: OrbitJson;
+  /** Virtual camera settings; omitted for the default view (T08). */
+  view?: { f_scale: number };
 }
 
 /** Fraction of `pivotZ` the camera may approach the pivot by dollying. Same value as Python. */
@@ -188,12 +192,14 @@ export function orbitFromJson(j: OrbitJson): OrbitParams {
  * The request body for the pose endpoints: `{R, t, orbit}`. `R` and `t` are authoritative, `orbit` only
  * informs the UI and the EXIF note. Deep-copies, so later mutation of the pose does not change the payload.
  */
-export function poseToJson(pose: CameraSpec, orbit?: OrbitParams): PoseJson {
+export function poseToJson(pose: CameraSpec, orbit?: OrbitParams, view?: ViewParams): PoseJson {
   const json: PoseJson = {
     R: [[...pose.R[0]], [...pose.R[1]], [...pose.R[2]]],
     t: [...pose.t],
   };
   if (orbit) json.orbit = orbitToJson(orbit);
+  const v = viewToJson(view);
+  if (v) json.view = v;
   return json;
 }
 

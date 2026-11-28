@@ -10,7 +10,11 @@ import torch
 
 @dataclass(slots=True)
 class CameraSpec:
-    """Target camera pose in the source frame (OpenCV convention): P_target = R^T (P - t)."""
+    """Target camera pose in the source frame (OpenCV convention): P_target = R^T (P - t).
+
+    ``f_px`` is the **target** focal length (source focal length times ``ViewParams.f_scale``); the source
+    focal length is passed separately to ``splat(src_f_px=...)`` / ``classify_holes(f_src=...)``.
+    """
 
     R: torch.Tensor  # (3, 3) float32 rotation
     t: torch.Tensor  # (3,) float32 translation, metres

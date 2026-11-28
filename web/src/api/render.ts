@@ -1,5 +1,13 @@
 /** The `/render` endpoint, request building, stale detection and download file names. Pure and unit-tested. */
-import { orbitToJson, type CameraSpec, type OrbitJson, type OrbitParams } from "../camera";
+import {
+  orbitToJson,
+  viewToJson,
+  type CameraSpec,
+  type OrbitJson,
+  type OrbitParams,
+  type ViewJson,
+  type ViewParams,
+} from "../camera";
 import { postJson } from "./client";
 
 /** UI names for the hole options; `alpha` is what the API calls a transparent hole. */
@@ -22,6 +30,7 @@ export interface RenderBody {
   t: number[];
   orbit: OrbitJson;
   size: "source";
+  view?: ViewJson;
   hole: ApiHole;
   fill_specks: boolean;
   format: "png";
@@ -45,12 +54,15 @@ export function buildRenderBody(
   camera: CameraSpec,
   orbit: OrbitParams,
   o: RenderOptions,
+  view?: ViewParams,
 ): RenderBody {
+  const v = viewToJson(view); // throws for an invalid view before anything is sent
   return {
     R: camera.R.map((row) => row.map(r6)),
     t: camera.t.map(r6),
     orbit: orbitToJson(orbit),
     size: "source",
+    ...(v ? { view: v } : {}),
     hole: API_HOLE[o.hole],
     fill_specks: o.fillSpecks,
     format: "png",
@@ -69,7 +81,7 @@ export function requestRender(
  * Identifies the pose a render was made for. Two orbits with the same key give the same image: rounded the same
  * way the server names result files (1e-4), plus the options that change the pixels.
  */
-export function poseKey(orbit: OrbitParams, o: RenderOptions): string {
+export function poseKey(orbit: OrbitParams, o: RenderOptions, view?: ViewParams): string {
   const q = (x: number): string => (Math.round(x * 1e4) / 1e4 + 0).toFixed(4);
   return [
     q(orbit.yawDeg),
@@ -80,6 +92,7 @@ export function poseKey(orbit: OrbitParams, o: RenderOptions): string {
     q(orbit.pivotZ),
     o.hole,
     o.fillSpecks ? "s" : "n",
+    ...(view && view.fScale !== 1 ? [`f${q(view.fScale)}`] : []),
   ].join("|");
 }
 

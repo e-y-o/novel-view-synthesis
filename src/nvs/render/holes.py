@@ -226,12 +226,17 @@ def make_mask(classes: torch.Tensor, options: HoleOptions) -> torch.Tensor:
 
 # ---------------------------------------------------------------- main entry
 def classify_holes(
-    res: SplatResult, depth: torch.Tensor, cam: CameraSpec, options: HoleOptions | None = None
+    res: SplatResult,
+    depth: torch.Tensor,
+    cam: CameraSpec,
+    options: HoleOptions | None = None,
+    f_src: float | None = None,
 ) -> HoleMap:
     """Classify the holes of ``res`` (a splat made with ``SplatOptions(extra_channels=True)``).
 
     ``depth`` is the source depth [H, W] used for the splat, ``cam`` the target camera (the source shares its
-    intrinsics and size).
+    intrinsics and size). ``f_src`` is the source focal length when ``cam.f_px`` is a scaled target focal
+    length (virtual FOV); it defaults to ``cam.f_px``.
     """
     opts = options or HoleOptions()
     if res.extra is None or res.extra.shape[0] < 2:
@@ -257,7 +262,7 @@ def classify_holes(
         todo &= ~(is_disc | is_str)
         if not bool(todo.any()):
             break
-    inside = inside_source_frame(depth, cam)
+    inside = inside_source_frame(depth, cam, f_src)
     if inside is not None:
         classes[~inside] = int(HoleClass.OUT_OF_FRAME)
     classes = torch.where(real, classes, torch.zeros_like(classes))

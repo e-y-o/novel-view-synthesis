@@ -79,10 +79,14 @@ def compose_background_layer(
     fill_specks_enabled: bool = True,
     colour_match: bool = True,
     ring_px: int = RING_PX,
+    f_src: float | None = None,
+    f_scale: float = 1.0,
 ) -> Composite:
     """Composite ``rgb`` [3, H, W] with the layer ``layer_rgb`` [3, Hp, Wp] / ``layer_depth`` [Hp, Wp].
 
-    The layer has the padded preview size and is seen from ``cam`` (a camera of the source size)."""
+    The layer has the padded preview size and is seen from ``cam``: a camera of the source size whose focal
+    length is the target one (``f_src * f_scale``). ``f_preview`` is the source focal length at preview scale.
+    """
     dev = rgb.device
     _, H, W = rgb.shape
     pw, ph = preview_wh
@@ -96,12 +100,13 @@ def compose_background_layer(
         return now
 
     t0 = time.perf_counter()
-    res = splat(rgb, depth, cam, options=SplatOptions(extra_channels=True))
-    hm = classify_holes(res, depth, cam)
+    f_src = cam.f_px if f_src is None else f_src  # ``cam.f_px`` is the target focal length (f_src * f_scale)
+    res = splat(rgb, depth, cam, options=SplatOptions(extra_channels=True), src_f_px=f_src)
+    hm = classify_holes(res, depth, cam, f_src=f_src)
     l0 = fill_specks(res.image, res.hole, hm.speck) if fill_specks_enabled else res.image
     t0 = lap("l0", t0)
 
-    cam_p = make_camera(cam.R, cam.t, f_preview, pw, ph)
+    cam_p = make_camera(cam.R, cam.t, f_preview * f_scale, pw, ph)
     res1 = splat(layer_rgb, layer_depth, cam_p, src_f_px=f_preview, out_size=(pw, ph))
     l1 = fill_nearest(res1.image, res1.hole)
     if (pw, ph) != (W, H):

@@ -54,12 +54,19 @@ class SplatOptions:
 
 
 def _project(
-    depth: torch.Tensor, R: torch.Tensor, t: torch.Tensor, f_px: float, out_wh: tuple[int, int] | None = None
+    depth: torch.Tensor,
+    R: torch.Tensor,
+    t: torch.Tensor,
+    f_px: float,
+    out_wh: tuple[int, int] | None = None,
+    f_tgt: float | None = None,
 ):
     """Target-image position (up, vp) [px] and target z (Zp) [m] of every source pixel, as [H, W] maps.
 
-    ``out_wh`` is the target size when it differs from the source (the background layer is padded: both
-    canvases keep their principal point at the centre, so the same ``f_px`` works for both).
+    Source pixels are unprojected with ``f_px`` (the source focal length) and projected with ``f_tgt`` (the
+    target focal length, default ``f_px``; the virtual FOV of M3 T08). ``out_wh`` is the target size when it
+    differs from the source (the background layer is padded: both canvases keep their principal point at the
+    centre, so the same ``f_px`` works for both).
     """
     dev = depth.device
     H, W = depth.shape
@@ -76,8 +83,9 @@ def _project(
     Xp = R[0, 0] * dx + R[1, 0] * dy + R[2, 0] * dz  # R^T (P - t)
     Yp = R[0, 1] * dx + R[1, 1] * dy + R[2, 1] * dz
     Zp = R[0, 2] * dx + R[1, 2] * dy + R[2, 2] * dz
-    up = f_px * Xp / Zp + tcx
-    vp = f_px * Yp / Zp + tcy
+    ft = f_px if f_tgt is None else f_tgt
+    up = ft * Xp / Zp + tcx
+    vp = ft * Yp / Zp + tcy
     valid = (Zp > 1e-3) & torch.isfinite(up) & torch.isfinite(vp)
     return up, vp, Zp, valid
 
@@ -194,7 +202,7 @@ def splat(
             timings[name] = timings.get(name, 0.0) + (time.perf_counter() - t0) * 1000
 
     t0 = time.perf_counter()
-    up, vp, Zp, valid = _project(depth, R, t, f_src, out_size)
+    up, vp, Zp, valid = _project(depth, R, t, f_src, out_size, float(cam.f_px))
     r, disc, stretch = _footprint(up, vp, valid, depth, opts)
     keep = valid & (up > -1) & (up < Wt) & (vp > -1) & (vp < Ht)
     chans = [color.reshape(C, -1).to(torch.float32)]

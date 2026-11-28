@@ -8,7 +8,8 @@
  *   MAE over pixels valid in both (0..255): gradient 0.02 to 0.05, textured 0.20 to 0.35 (worst 0.351)
  *   yellow marker centroid distance: worst 0.014 px (marker about 23 800 pixels in both pictures)
  *   share of the view valid in both: 0.77 (yaw 8) to 0.91 (pitch 4)
- * Thresholds are 1.5 x the worst Chromium value, rounded up (the ticket asks for the safety factor): MAE 0.55,
+ * M3 T08 adds f_scale 0.8 and 1.25 at yaw 6 (worst MAE 0.19 zoom-in, 0.73 zoom-out on the textured scene,
+ * centroid <= 0.008 px). Thresholds are 1.5 x the worst Chromium value, rounded up (the ticket asks for the safety factor): MAE 0.55,
  * centroid 0.03 px. Other engines use the ticket's looser 1.5 px and a MAE of 3 until measured there.
  */
 
@@ -16,12 +17,16 @@ import { expect, test } from "@playwright/test";
 import { makeJpeg, openApp, uploadAndWaitReady } from "./helpers";
 
 const CHROMIUM = { mae: 0.55, centroid: 0.03 };
+// f_scale < 1 minifies the texture: the browser samples it bilinearly without mipmaps, the server's splat
+// averages footprints, so a high-frequency texture differs more (measured 0.734 at f_scale 0.8, 1.5x = 1.1).
+const CHROMIUM_MINIFY = { mae: 1.1, centroid: 0.03 };
 const OTHER_ENGINES = { mae: 3, centroid: 1.5 }; // ticket: centroid <= 1.5 px
 const MIN_BOTH_FRACTION = 0.3; // both renderers must agree that a good part of the view is real
 
 interface Pose {
   yaw: number;
   pitch: number;
+  fScale?: number;
 }
 const POSES: Pose[] = [
   { yaw: 4, pitch: 0 },
@@ -29,6 +34,8 @@ const POSES: Pose[] = [
   { yaw: 8, pitch: 0 },
   { yaw: -8, pitch: 0 },
   { yaw: 0, pitch: 4 },
+  { yaw: 6, pitch: 0, fScale: 0.8 },
+  { yaw: 6, pitch: 0, fScale: 1.25 },
 ];
 
 interface Metrics {
@@ -48,7 +55,9 @@ for (const scene of [
 ]) {
   test.describe(`parity: ${scene.name} scene`, () => {
     for (const pose of POSES) {
-      test(`yaw ${pose.yaw}, pitch ${pose.pitch}`, async ({ page }, info) => {
+      test(`yaw ${pose.yaw}, pitch ${pose.pitch}${pose.fScale ? `, f_scale ${pose.fScale}` : ""}`, async ({
+        page,
+      }, info) => {
         await openApp(page);
         await uploadAndWaitReady(page, await makeJpeg(page, scene.opts), `${scene.name}.jpg`);
         const m = await page.evaluate(async (p): Promise<Metrics> => {
@@ -81,6 +90,7 @@ for (const scene of [
           });
           const cam = nvs.controller.camera;
           nvs.renderer.setCamera(cam);
+          nvs.renderer.setOptions({ fScale: p.fScale ?? 1 });
 
           const gl = nvs.canvas.getContext("webgl2") as WebGL2RenderingContext;
           const read = (): Uint8Array => {
@@ -104,6 +114,7 @@ for (const scene of [
             R: cam.R,
             t: cam.t,
             size: "preview",
+            ...(p.fScale ? { view: { f_scale: p.fScale } } : {}),
             hole: "magenta",
             fill_specks: false,
             format: "png",
@@ -184,6 +195,7 @@ for (const scene of [
           };
           const [bc, bn] = centroid(onBlack, null);
           const [sc, sn] = centroid(server, null);
+          nvs.renderer.setOptions({ fScale: 1 });
           nvs.renderer.setFixedSize(null);
           return {
             mae: n ? sum / n : NaN,
@@ -205,7 +217,8 @@ for (const scene of [
         expect(m.markerPixels[0]).toBeGreaterThan(200);
         expect(m.markerPixels[1]).toBeGreaterThan(200);
         expect(m.bothFraction).toBeGreaterThan(MIN_BOTH_FRACTION);
-        const limit = info.project.name === "chromium" ? CHROMIUM : OTHER_ENGINES;
+        const chromium = pose.fScale && pose.fScale < 1 ? CHROMIUM_MINIFY : CHROMIUM;
+        const limit = info.project.name === "chromium" ? chromium : OTHER_ENGINES;
         expect(m.mae).toBeLessThanOrEqual(limit.mae);
         expect(m.centroidDistance).not.toBeNull();
         expect(m.centroidDistance as number).toBeLessThanOrEqual(limit.centroid);
