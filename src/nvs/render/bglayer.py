@@ -35,6 +35,12 @@ card on textured plane 17.4 dB (fallback 16.9, whole-image blur 7.9), pole on sk
 red card with the plane; 15.3 dB and visible red). Failure modes: the fill is smooth by design, so fences,
 foliage and reflections give blurry, not wrong, content; bands wider than the halo use coarse cells only.
 
+Padding (T03), measured against a larger ground-truth render of a floor+wall room, a plane and a floor with sky
+(median / p90 relative depth error in the ring): inverse-depth linear extrapolation 0.0 % / 7.8 % (floor+wall),
+1.5 % / 10.3 % (floor only); reflect 0.0 % / 33 % and 8.7 % / 67 %; replicate 0.0 % / 18 % and 4.2 % / 25 %.
+Linear extrapolation is the default and never folds back (reflect makes the floor recede again). Whole layer at
+2048x1536 on the RTX 5070 Ti: geometry 68 ms, colour 18 ms, pad 18 ms, total 104 ms (budget 400 ms).
+
 Defaults (justified on the synthetic scenes and on real photos)
 ---------------------------------------------------------------
 * ``edge_ratio = 0.08``: +-3 % multiplicative noise on a plane makes pair steps of up to 6 %; 8 % keeps textured
@@ -383,3 +389,189 @@ def background_colour_fallback(
         filled |= new
     blurred = _blur_normalised(torch.where(filled[None], val, c), m.float(), 4.0)
     return torch.where(m[None], blurred.clamp(0, 1), c)
+
+
+# =====================================================================================================
+# Padding (T03) and the whole layer
+# =====================================================================================================
+@dataclass(frozen=True)
+class PadParams:
+    pad_frac: float = 0.15
+    depth_mode: str = "inv_linear"  # "inv_linear" | "reflect" | "replicate"
+    grad_px: int = 16  # window for the inverse-depth gradient
+    sigma0_px: float = 2.0  # colour blur at the frame edge
+    sigma_slope: float = 0.35
+    desaturate_max: float = 0.15
+    flatten: float = 0.6  # share of the detail replaced by the local mean at the outer border
+    min_depth_factor: float = 0.5  # depth clamp: [0.5 * d_min, 4 * p99]
+    max_depth_factor: float = 4.0
+
+
+def pad_sizes(width: int, height: int, frac: float = 0.15) -> tuple[int, int]:
+    """``(pad_x, pad_y)`` = ceil(frac * size): the contract in the M3 README."""
+    return math.ceil(frac * width), math.ceil(frac * height)
+
+
+def _box_rows(x: torch.Tensor, n: int) -> torch.Tensor:
+    """Moving average of odd length ``n`` along the last dim of a 1-D tensor (replicate edges)."""
+    r = n // 2
+    y = F.pad(x[None, None], (r, r), mode="replicate")
+    return F.avg_pool1d(y[0], n, 1)[0]
+
+
+def _extend_inv(inv: torch.Tensor, pad: int, axis: int, grad_px: int) -> torch.Tensor:
+    """Extend ``inv`` [H, W] by ``pad`` on both sides along ``axis`` (0 = rows, 1 = columns) with a linear
+    extrapolation of inverse depth whose slope fades to zero over the pad."""
+    if pad == 0:
+        return inv
+    x = inv if axis == 1 else inv.t()
+    n = x.shape[1]
+    g = max(4, min(grad_px, n // 2))
+    k = max(2, g // 4)
+
+    def side(first: bool) -> torch.Tensor:
+        seg = x[:, :g] if first else x.flip(1)[:, :g]  # seg[:, 0] is the frame edge
+        near = seg[:, :k].mean(1)
+        far = seg[:, g - k :].mean(1)
+        slope = _box_rows((near - far) / (g - k), 9)  # inverse depth change per px going outwards
+        t = torch.arange(1, pad + 1, dtype=x.dtype, device=x.device)
+        s = t - t * t / (2.0 * pad)  # integral of the faded slope (1 - t / pad)
+        return near[:, None] + slope[:, None] * s[None, :]  # [A, pad], index 0 = next to the edge
+
+    out = torch.cat([side(True).flip(1), x, side(False)], dim=1)
+    return out if axis == 1 else out.t()
+
+
+def pad_background(
+    c_bg: torch.Tensor,
+    d_bg: torch.Tensor,
+    f_px: float,
+    params: PadParams = PadParams(),
+    *,
+    pad: tuple[int, int] | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, int, int]:
+    """Pad ``c_bg`` [3,H,W] and ``d_bg`` [H,W] by ``pad`` (default 15 % per side, symmetric).
+
+    Returns ``(c_pad, d_pad, pad_x, pad_y)``. The centre of both outputs equals the input exactly.
+
+    Depth: ``inv_linear`` (default) extrapolates inverse depth linearly along the edge normal using the last 16 px,
+    fading the slope to zero across the pad and clamping to ``[0.5 d_min, max(4 p99, d_max)]``; exact for planes.
+    Colour: reflect padding, blurred with sigma growing with the distance from the frame, flattened toward the
+    local mean at the outer border and slightly desaturated.
+    """
+    p = params
+    _, H, W = c_bg.shape
+    pad_x, pad_y = pad if pad is not None else pad_sizes(W, H, p.pad_frac)
+    Hp, Wp = H + 2 * pad_y, W + 2 * pad_x
+    dev = c_bg.device
+    # ---- depth
+    flat_d = d_bg.flatten()[:: max(1, d_bg.numel() // 1_000_000)]
+    lo = p.min_depth_factor * float(d_bg.min())
+    hi = max(p.max_depth_factor * float(torch.quantile(flat_d, 0.99)), float(d_bg.max()))
+    if p.depth_mode == "inv_linear":
+        inv = _extend_inv(_extend_inv(1.0 / d_bg, pad_x, 1, p.grad_px), pad_y, 0, p.grad_px)
+        d_pad = (1.0 / inv.clamp_min(1.0 / hi)).clamp(lo, hi)
+    else:
+        mode = "reflect" if p.depth_mode == "reflect" else "replicate"
+        d_pad = F.pad(d_bg[None, None], (pad_x, pad_x, pad_y, pad_y), mode=mode)[0, 0]
+    d_pad = d_pad.clamp(1e-3, 60000.0).to(torch.float32).contiguous()
+    d_pad[pad_y : pad_y + H, pad_x : pad_x + W] = d_bg
+    # ---- colour
+    c_ref = F.pad(c_bg[None], (pad_x, pad_x, pad_y, pad_y), mode="reflect")[0]
+    yy = torch.arange(Hp, device=dev, dtype=torch.float32)[:, None]
+    xx = torch.arange(Wp, device=dev, dtype=torch.float32)[None, :]
+    dy = (pad_y - yy).clamp_min(0) + (yy - (pad_y + H - 1)).clamp_min(0)
+    dx = (pad_x - xx).clamp_min(0) + (xx - (pad_x + W - 1)).clamp_min(0)
+    dist = torch.sqrt(dy * dy + dx * dx)  # 0 inside the frame
+    sigma = p.sigma0_px + p.sigma_slope * dist
+    ones = torch.ones(Hp, Wp, device=dev)
+    bank = torch.stack([_blur_normalised(c_ref, ones, s) for s in _SIGMAS], dim=0)
+    t = (torch.log2(sigma.clamp(_SIGMAS[0], _SIGMAS[-1])) - math.log2(_SIGMAS[0])).clamp(
+        0, len(_SIGMAS) - 1 - 1e-4
+    )
+    i0 = t.floor().long()
+    frac = (t - i0.float())[None]
+    a = torch.gather(bank, 0, i0[None, None].expand(1, 3, -1, -1))[0]
+    b = torch.gather(bank, 0, (i0 + 1)[None, None].expand(1, 3, -1, -1))[0]
+    blurred = a * (1 - frac) + b * frac
+    outer = math.hypot(pad_x, pad_y)
+    flat = (p.flatten * (dist / outer).clamp(0, 1) ** 2)[
+        None
+    ]  # detail amplitude fades toward the outer border
+    blurred = blurred * (1 - flat) + bank[-1] * flat
+    luma = (0.2126 * blurred[0] + 0.7152 * blurred[1] + 0.0722 * blurred[2])[None]
+    amt = (p.desaturate_max * (dist / 16.0).clamp(0, 1))[None]
+    blurred = blurred * (1 - amt) + luma * amt
+    c_pad = blurred.clamp(0, 1).contiguous()
+    c_pad[:, pad_y : pad_y + H, pad_x : pad_x + W] = c_bg
+    return c_pad, d_pad, pad_x, pad_y
+
+
+@dataclass
+class BackgroundLayer:
+    c_pad: torch.Tensor  # [3, H+2*pad_y, W+2*pad_x] float in [0, 1]
+    d_pad: torch.Tensor  # [H+2*pad_y, W+2*pad_x] float32 metres
+    m_fg: torch.Tensor  # [H, W] bool (unpadded)
+    pad_x: int
+    pad_y: int
+    params: dict
+    ms: dict
+
+    def color_u8(self):
+        """The padded colour as an HxWx3 uint8 numpy array (debug and packaging)."""
+        return (self.c_pad.clamp(0, 1) * 255).round().to(torch.uint8).permute(1, 2, 0).cpu().numpy()
+
+
+def build_background(
+    color: torch.Tensor,
+    depth: torch.Tensor,
+    sky_mask: torch.Tensor,
+    f_px: float,
+    pivot_z: float,
+    bg_params: BgParams = BgParams(),
+    colour_params: ColourParams = ColourParams(),
+    pad_params: PadParams = PadParams(),
+) -> BackgroundLayer:
+    """Run geometry (T01), colour (T02) and padding (T03) at preview resolution.
+
+    Inputs: ``color`` [3,H,W] float in [0,1], ``depth`` [H,W] float32 metres (decode the float16 asset first so the
+    layer agrees with the mesh), ``sky_mask`` [H,W] bool, ``f_px`` at that resolution, ``pivot_z`` metres.
+
+    Invariants other tickets rely on: the centre of ``c_pad`` / ``d_pad`` is bit-identical to the unpadded colour /
+    ``d_bg`` (and ``d_bg == depth`` outside ``m_fg``); ``d_pad`` is finite, strictly positive and inside the float16
+    range; the pad is symmetric (``pad_x = ceil(0.15 W)``, ``pad_y = ceil(0.15 H)``) so the principal point stays at
+    the centre of the padded canvas and ``f_px`` is unchanged; outside ``m_fg`` the colour equals the photo.
+    """
+    import time
+
+    dev = color.device
+    ms: dict[str, float] = {}
+
+    def lap(name: str, t0: float) -> float:
+        if dev.type == "cuda":
+            torch.cuda.synchronize()
+        t1 = time.perf_counter()
+        ms[name] = round((t1 - t0) * 1e3, 2)
+        return t1
+
+    t = time.perf_counter()
+    geom = background_geometry(depth.to(dev), sky_mask.to(dev), f_px, pivot_z, bg_params)
+    t = lap("geometry", t)
+    c_bg = background_colour(color, geom, colour_params)
+    t = lap("colour", t)
+    c_pad, d_pad, pad_x, pad_y = pad_background(c_bg, geom.d_bg, f_px, pad_params)
+    lap("pad", t)
+    ms["total"] = round(sum(ms.values()), 2)
+    return BackgroundLayer(
+        c_pad=c_pad,
+        d_pad=d_pad,
+        m_fg=geom.m_fg,
+        pad_x=pad_x,
+        pad_y=pad_y,
+        params={
+            "geometry": dict(vars(bg_params)),
+            "colour": dict(vars(colour_params)),
+            "pad": dict(vars(pad_params)),
+        },
+        ms=ms,
+    )

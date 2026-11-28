@@ -54,8 +54,8 @@ def sheet_row(
     dd = _rgb(_gray(ld, lo, hi))
     dbg = _rgb(_gray(torch.log(g.d_bg), lo, hi))
     panels = [photo, edges, radius, over, np.concatenate([dd, dbg], axis=1)]
-    if hasattr(bglayer, "background_layer"):
-        layer = bglayer.background_layer(rgb, depth, sky, f_px, pivot_z)
+    if hasattr(bglayer, "build_background"):
+        layer = bglayer.build_background(rgb, depth, sky, f_px, pivot_z)
         panels.append(layer.color_u8())
     h = min(p.shape[0] for p in panels)
     out = []
