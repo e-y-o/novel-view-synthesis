@@ -22,6 +22,19 @@ Geometry algorithm
    dilation (max over filled neighbours), then a 3x3 median over band pixels. Outside ``M_fg`` ``d_bg == d`` exactly
    and inside ``d_bg >= d`` always.
 
+Colour algorithm (T02)
+----------------------
+Sources are the far-surface pixels within 16 px of the band (``_far_halo``: the band's ``d_bg`` is spread outward and
+a pixel is claimed when its depth matches). A premultiplied pyramid of ``(w c, w ln d, w ln d^2, w)`` is built and
+filled coarse to fine; a cell is accepted at a pixel when its mean ln d is within 0.10 of ``ln d_bg`` and its depth
+spread is small, the finest accepted level wins. The fill is then blurred by a bank of normalised (band-only)
+Gaussians, sigma = 1 + 0.35 * distance-to-far-side, blended in log-sigma, and desaturated toward luma by up to 15 %.
+Measured on the synthetic scenes (PSNR inside the band against the scene rendered without the foreground):
+card on textured plane 17.4 dB (fallback 16.9, whole-image blur 7.9), pole on sky 20.1 (18.6, 11.7), room 18.2
+(16.9, 13.6). Rejected: letting every non-band pixel feed the pyramid (the depth test alone passes cells mixing the
+red card with the plane; 15.3 dB and visible red). Failure modes: the fill is smooth by design, so fences,
+foliage and reflections give blurry, not wrong, content; bands wider than the halo use coarse cells only.
+
 Defaults (justified on the synthetic scenes and on real photos)
 ---------------------------------------------------------------
 * ``edge_ratio = 0.08``: +-3 % multiplicative noise on a plane makes pair steps of up to 6 %; 8 % keeps textured
@@ -64,6 +77,9 @@ class BgGeometry:
         torch.Tensor
     )  # [H, W] float32, remaining uncover reach in px at each band pixel (0 outside m_fg), debug
     seeds: torch.Tensor | None = None  # [H, W] bool, far-side pixels beside an edge (used by the colour fill)
+    dist: torch.Tensor | None = (
+        None  # [H, W] float32, px from the nearest far-side seed inside M_fg (0 outside)
+    )
 
 
 _DIRS = ((0, 1), (0, -1), (1, 0), (-1, 0))
@@ -164,10 +180,12 @@ def background_geometry(
     far_seed = seeds & ~m_fg
     val = torch.where(far_seed, d, torch.zeros_like(d))
     filled = far_seed.clone()
+    dist = torch.zeros_like(d)
     for i in range(int(r_hi) * 2 + 4):
         pooled = _pool3(val)
         new = m_fg & ~filled & (pooled > 0)
         val = torch.where(new, pooled, val)
+        dist = torch.where(new, torch.full_like(dist, i + 1.0), dist)
         filled |= new
         if i % 8 == 7 and not bool(new.any()):
             break
@@ -186,4 +204,182 @@ def background_geometry(
         )
         med = torch.nanmedian(stack, dim=-1).values
         d_bg[ys, xs] = torch.maximum(med, d[ys, xs])
-    return BgGeometry(m_fg=m_fg, d_bg=d_bg, edges=edges, radius=radius.to(torch.float32), seeds=seeds)
+    return BgGeometry(
+        m_fg=m_fg, d_bg=d_bg, edges=edges, radius=radius.to(torch.float32), seeds=seeds, dist=dist
+    )
+
+
+# =====================================================================================================
+# Colour (T02)
+# =====================================================================================================
+@dataclass(frozen=True)
+class ColourParams:
+    sigma0_px: float = 1.0  # blur at the mask boundary
+    sigma_slope: float = 0.35  # extra sigma per px of distance from the boundary
+    desaturate_max: float = 0.15
+    levels: int = 6  # pyramid depth for the fill
+    depth_tol: float = 0.10  # |mean ln d of a cell - ln d_bg| accepted as the same (far) surface
+    depth_std: float = 0.06  # std of ln d inside a cell above which it is a mixture of surfaces
+    dist_ref_px: float = 16.0  # distance at which the desaturation reaches its maximum
+
+
+_SIGMAS = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0)
+
+
+def _gauss_kernel(sigma: float, device) -> torch.Tensor:
+    r = max(1, math.ceil(3 * sigma))
+    x = torch.arange(-r, r + 1, dtype=torch.float32, device=device)
+    k = torch.exp(-0.5 * (x / sigma) ** 2)
+    return k / k.sum()
+
+
+def _gauss(x: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Separable Gaussian on [1, C, H, W] with replicate-free zero padding (used with weights, so that is fine)."""
+    k = _gauss_kernel(sigma, x.device)
+    C = x.shape[1]
+    r = (k.numel() - 1) // 2
+    kx = k.view(1, 1, 1, -1).expand(C, 1, 1, -1)
+    ky = k.view(1, 1, -1, 1).expand(C, 1, -1, 1)
+    x = F.conv2d(F.pad(x, (r, r, 0, 0)), kx, groups=C)
+    return F.conv2d(F.pad(x, (0, 0, r, r)), ky, groups=C)
+
+
+def _blur_normalised(x: torch.Tensor, w: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Gaussian blur of ``x`` [C,H,W] using only pixels with weight ``w`` [H,W] (normalised convolution).
+
+    Large sigmas run on a downsampled copy (factor ~ sigma / 1.5), so the cost is independent of sigma.
+    """
+    C, H, W = x.shape
+    f = max(1, int(sigma / 1.5))
+    xw = torch.cat([x * w, w[None]], dim=0)[None]
+    if f > 1:
+        xw = F.avg_pool2d(xw, f, f, ceil_mode=True)
+    xw = _gauss(xw, max(sigma / f, 0.5))
+    if f > 1:
+        xw = F.interpolate(xw, size=(H, W), mode="bilinear", align_corners=False)
+    xw = xw[0]
+    return xw[:C] / xw[C:].clamp_min(1e-6)
+
+
+def _fill_pyramid(
+    color: torch.Tensor, ld: torch.Tensor, ld_bg: torch.Tensor, valid: torch.Tensor, p: ColourParams
+):
+    """Depth-aware push-pull. Returns (filled colour [3,H,W], level [H,W] of the accepted estimate, 0 = none)."""
+    _, H, W = color.shape
+    w = valid.float()
+    prem = torch.cat([color * w, (ld * w)[None], (ld * ld * w)[None], w[None]], dim=0)[None]  # [1,6,H,W]
+    pyr = []
+    cur = prem
+    for _ in range(p.levels):
+        cur = F.avg_pool2d(cur, 2, 2, ceil_mode=True)
+        pyr.append(cur)
+    out = color.clone()
+    lvl = torch.zeros(H, W, dtype=torch.int16, device=color.device)
+    for l in range(p.levels, 0, -1):
+        up = F.interpolate(pyr[l - 1], size=(H, W), mode="bilinear", align_corners=False)[0]
+        wt = up[5]
+        ok_w = wt > 0.02
+        denom = wt.clamp_min(1e-6)
+        mean = up[3] / denom
+        var = (up[4] / denom - mean * mean).clamp_min(0)
+        ok = ok_w & ((mean - ld_bg).abs() < p.depth_tol) & (var < p.depth_std**2)
+        if l == p.levels:  # coarsest level: accept anything with support so every pixel gets some colour
+            ok = ok_w
+        out = torch.where(ok[None], up[:3] / denom, out)
+        lvl = torch.where(ok, torch.full_like(lvl, l), lvl)
+    return out, lvl
+
+
+def _far_halo(d_bg: torch.Tensor, m_fg: torch.Tensor, p: ColourParams, steps: int = 16) -> torch.Tensor:
+    """Pixels outside the band that lie on the band's far surface, up to ``steps`` px away from it.
+
+    The band's ``d_bg`` is spread outwards by max-pooling; a pixel is claimed when its own depth matches the
+    spread value within ``depth_tol`` (same surface). Near-side pixels (the interior of the foreground object) differ
+    by more than the tolerance and are never claimed, so they cannot feed the colour fill.
+    """
+    ref = torch.where(m_fg, d_bg, torch.zeros_like(d_bg))
+    claimed = torch.zeros_like(m_fg)
+    for i in range(steps):
+        pooled = _pool3(ref)
+        ok = (
+            ~m_fg
+            & ~claimed
+            & (pooled > 0)
+            & ((torch.log(d_bg.clamp_min(1e-6)) - torch.log(pooled.clamp_min(1e-6))).abs() < p.depth_tol)
+        )
+        claimed |= ok
+        ref = torch.where(ok, d_bg, ref)
+        if i % 8 == 7 and not bool(ok.any()):
+            break
+    return claimed
+
+
+def background_colour(
+    color: torch.Tensor, geom: BgGeometry, params: ColourParams = ColourParams()
+) -> torch.Tensor:
+    """``c_bg`` [3, H, W] float in [0, 1]: far-side colour continued into ``geom.m_fg``, blurred by distance.
+
+    Outside ``m_fg`` the result is ``color`` exactly. Near-side pixels never feed the fill: a source cell is accepted
+    only when its mean ln-depth is within ``depth_tol`` of ``ln d_bg`` at the target and its depth spread is small.
+    """
+    p = params
+    c = color.to(torch.float32)
+    m = geom.m_fg
+    if not bool(m.any()):
+        return c.clone()
+    # depth of the band's own surface: the far-side continuation; sources must match it
+    ld_bg = torch.log(geom.d_bg.clamp_min(1e-6))
+    # ln d of the image itself, from d = d_bg outside the band (identity there)
+    ld = ld_bg  # outside the band d_bg == d; inside, w = 0 so the value is never read
+    valid = _far_halo(geom.d_bg, m, p)
+    filled, _ = _fill_pyramid(c, ld, ld_bg, valid, p)
+
+    dist = geom.dist if geom.dist is not None else torch.full_like(ld, 4.0)
+    dist = torch.where(m & (dist == 0), torch.full_like(dist, 8.0), dist)
+    sigma_px = p.sigma0_px + p.sigma_slope * dist
+    wm = m.float()
+    # blur bank (normalised over the band only), blended in log-sigma
+    bank = [_blur_normalised(filled, wm, s) for s in _SIGMAS]
+    t = (torch.log2(sigma_px.clamp(_SIGMAS[0], _SIGMAS[-1])) - math.log2(_SIGMAS[0])).clamp(
+        0, len(_SIGMAS) - 1 - 1e-4
+    )
+    i0 = t.floor().long()
+    frac = (t - i0.float())[None]
+    stack = torch.stack(bank, dim=0)  # [K,3,H,W]
+    a = torch.gather(stack, 0, i0[None, None].expand(1, 3, -1, -1))[0]
+    b = torch.gather(stack, 0, (i0 + 1)[None, None].expand(1, 3, -1, -1))[0]
+    blurred = a * (1 - frac) + b * frac
+    # sigma below the first bank entry: blend from the unblurred fill
+    low = (sigma_px < _SIGMAS[0]).float()[None]
+    blurred = blurred * (1 - low) + filled * low
+    # slight desaturation toward luma with distance
+    luma = (0.2126 * blurred[0] + 0.7152 * blurred[1] + 0.0722 * blurred[2])[None]
+    amt = (p.desaturate_max * (dist / p.dist_ref_px).clamp(0, 1))[None]
+    blurred = blurred * (1 - amt) + luma * amt
+    return torch.where(m[None], blurred.clamp(0, 1), c)
+
+
+def background_colour_fallback(
+    color: torch.Tensor, geom: BgGeometry, params: ColourParams = ColourParams()
+) -> torch.Tensor:
+    """The documented fallback: spread far-side seed colours into the band by repeated 3x3 averaging of filled
+    neighbours (no pyramid, no depth test beyond the seeds), then one Gaussian blur of fixed sigma per band."""
+    c = color.to(torch.float32)
+    m = geom.m_fg
+    if not bool(m.any()) or geom.seeds is None:
+        return c.clone()
+    far = geom.seeds & ~m
+    val = c * far.float()
+    wgt = far.float()
+    filled = far.clone()
+    for i in range(int(0.06 * c.shape[2]) * 2 + 4):
+        num = F.avg_pool2d(val[None], 3, 1, 1)[0] * 9
+        den = F.avg_pool2d(wgt[None, None], 3, 1, 1)[0, 0] * 9
+        new = m & ~filled & (den > 0)
+        if not bool(new.any()):
+            break
+        val = torch.where(new[None], num / den.clamp_min(1e-6), val)
+        wgt = torch.where(new, torch.ones_like(wgt), wgt)
+        filled |= new
+    blurred = _blur_normalised(torch.where(filled[None], val, c), m.float(), 4.0)
+    return torch.where(m[None], blurred.clamp(0, 1), c)
