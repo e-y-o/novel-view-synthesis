@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from nvs.api.errors import ApiError
 from nvs.api.sessions import SessionStore
 from nvs.jobs.scheduler import JobHandle, JobOutcome, Priority, Scheduler
+from nvs.preview.layout import BACKGROUND_VERSION, background_state
 
 MAX_T = 1000.0
 ROT_TOL = 1e-4  # same tolerance as nvs.core.camera.make_camera
@@ -35,6 +36,7 @@ STATUS_FOR_CODE = {
     "depth_missing": 409,
     "not_ready": 409,
     "invalid_request": 422,
+    "background_missing": 409,
 }
 
 
@@ -118,7 +120,7 @@ class PoseBody(BaseModel):
 
 class RenderBody(PoseBody):
     size: Literal["source", "preview"] = "source"
-    hole: Literal["alpha", "magenta", "black"] = "alpha"
+    hole: Literal["alpha", "magenta", "black", "background"] = "alpha"
     fill_specks: bool = True
     format: Literal["png", "jpg"] = "png"
 
@@ -177,9 +179,18 @@ def result_name(body: RenderBody, hole: str) -> str:
             hole,
             body.fill_specks,
             body.format,
+            BACKGROUND_VERSION if hole == "background" else 0,
         ]
     )
     return f"{hashlib.sha1(key.encode()).hexdigest()[:12]}.{body.format}"
+
+
+def _with_urls(info: dict[str, Any], session_id: str, url: str) -> dict[str, Any]:
+    out = {**info, "url": url}
+    mask = out.pop("mask_name", None)
+    if mask:
+        out["mask_url"] = f"/api/sessions/{session_id}/results/{mask}"
+    return out
 
 
 def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> APIRouter:
@@ -260,12 +271,18 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
         hole = "magenta" if body.format == "jpg" and body.hole == "alpha" else body.hole  # JPEG: no alpha
         name = result_name(body, hole)
         url = f"/api/sessions/{session_id}/results/{name}"
+        if hole == "background" and background_state(store.meta(session_id)) != "ready":
+            raise ApiError(
+                409,
+                "background_missing",
+                "this photo has no background layer yet; request it with POST /api/sessions/<id>/background",
+            )
         existing = store.result_path(session_id, name)
         sidecar = store.result_path(session_id, name.rsplit(".", 1)[0] + ".json")
         if existing is not None and sidecar is not None:  # identical request: no GPU job
             try:
                 info = json.loads(sidecar.read_text(encoding="utf-8"))
-                return {**info, "url": url}
+                return _with_urls(info, session_id, url)
             except (OSError, ValueError):
                 pass
         original = store.original_path(session_id)
@@ -286,7 +303,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             session=session_id,
         )
         data = await run(request, handle)
-        return {**data, "url": url}
+        return _with_urls(data, session_id, url)
 
     @router.get("/{session_id}/results/{name}")
     async def get_result(

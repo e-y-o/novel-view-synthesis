@@ -595,7 +595,11 @@ a.btn {
 .result-overlay.checker {
   background: conic-gradient(#8b8b8b 25%, #c4c4c4 0 50%, #8b8b8b 0 75%, #c4c4c4 0) 0 0 / 16px 16px;
 }
+.result-overlay {
+  grid-template: 1fr / 1fr;
+}
 .result-overlay img {
+  grid-area: 1 / 1;
   max-width: 100%;
   max-height: 100%;
   width: auto;
@@ -633,4 +637,10 @@ a.btn {
 }
 .hole-legend .legend-outside .swatch {
   background: repeating-linear-gradient(45deg, #3373f2 0 2px, #fff 2px 7px);
+}
+
+.result-overlay img.hole-mask {
+  mix-blend-mode: screen;
+  opacity: 0.75;
+  filter: sepia(1) saturate(6) hue-rotate(290deg);
 }

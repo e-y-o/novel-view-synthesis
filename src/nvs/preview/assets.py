@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import shutil
+import time
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
@@ -283,15 +284,27 @@ def publish_dir(tmp: Path, out_dir: Path) -> None:
     if out_dir.exists():
         old = out_dir.with_name(out_dir.name + ".old")
         shutil.rmtree(old, ignore_errors=True)
-        os.replace(out_dir, old)
+        _replace_retrying(out_dir, old)
         try:
-            os.replace(tmp, out_dir)
+            _replace_retrying(tmp, out_dir)
         except BaseException:
-            os.replace(old, out_dir)
+            _replace_retrying(old, out_dir)
             raise
         shutil.rmtree(old, ignore_errors=True)
     else:
-        os.replace(tmp, out_dir)
+        _replace_retrying(tmp, out_dir)
+
+
+def _replace_retrying(src: Path, dst: Path, attempts: int = 40, delay_s: float = 0.05) -> None:
+    """``os.replace`` that waits out Windows sharing violations (a reader holds a file in the directory)."""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay_s)
 
 
 def backfill_background(preview_dir: str | Path, device: str = "cuda") -> dict[str, Any]:

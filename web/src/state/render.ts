@@ -4,6 +4,7 @@
  */
 import { signal } from "@preact/signals";
 import { ApiError } from "../api/client";
+import { requestBackground } from "../api/sessions";
 import {
   buildRenderBody,
   poseKey,
@@ -38,9 +39,11 @@ export interface RenderState {
 const EMPTY: RenderState = { status: "idle", startedAt: 0, outcome: null, error: null };
 
 export const renderState = signal<RenderState>({ ...EMPTY });
-export const renderOptions = signal<RenderOptions>({ hole: "transparent", fillSpecks: true });
+export const renderOptions = signal<RenderOptions>({ hole: "background", fillSpecks: true });
 /** Show the finished render over the preview (the Preview / Result toggle). */
 export const showResult = signal(false);
+/** Show the hole mask (`mask_url`) over the result. */
+export const showMask = signal(false);
 /** Space held: compare with the result without changing the toggle. */
 export const holdCompare = signal(false);
 /** Elapsed seconds while a render runs (for the spinner label). */
@@ -106,6 +109,7 @@ export async function startRender(
       };
     } else {
       const code = e instanceof ApiError ? e.code : "unknown";
+      if (code === "background_missing") void requestBackground(id).catch(() => undefined);
       const info = describeError(
         code,
         e instanceof ApiError ? e.status : 0,

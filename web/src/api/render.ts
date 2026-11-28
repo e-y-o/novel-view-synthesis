@@ -3,8 +3,10 @@ import { orbitToJson, type CameraSpec, type OrbitJson, type OrbitParams } from "
 import { postJson } from "./client";
 
 /** UI names for the hole options; `alpha` is what the API calls a transparent hole. */
-export type HoleMode = "transparent" | "magenta" | "black";
-const API_HOLE: Record<HoleMode, "alpha" | "magenta" | "black"> = {
+export type HoleMode = "background" | "transparent" | "magenta" | "black";
+export type ApiHole = "alpha" | "magenta" | "black" | "background";
+const API_HOLE: Record<HoleMode, ApiHole> = {
+  background: "background",
   transparent: "alpha",
   magenta: "magenta",
   black: "black",
@@ -20,13 +22,15 @@ export interface RenderBody {
   t: number[];
   orbit: OrbitJson;
   size: "source";
-  hole: "alpha" | "magenta" | "black";
+  hole: ApiHole;
   fill_specks: boolean;
   format: "png";
 }
 
 export interface RenderResult {
   url: string;
+  /** The post-processed hole mask (8-bit PNG, 255 = filled from the background layer); `hole=background` only. */
+  mask_url?: string;
   name: string;
   width: number;
   height: number;

@@ -6,6 +6,7 @@ import {
   elapsed,
   renderOptions,
   renderState,
+  showMask,
   showResult,
   startRender,
 } from "../state/render";
@@ -19,6 +20,7 @@ interface Props {
 }
 
 const HOLES: { value: HoleMode; label: string }[] = [
+  { value: "background", label: "Background (classical fill)" },
   { value: "transparent", label: "Transparent" },
   { value: "magenta", label: "Magenta" },
   { value: "black", label: "Black" },
@@ -105,7 +107,8 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
         </button>
       )}
       <p class="muted small">
-        About 1 to 3 s for a 12 MP photo. Holes are marked, not filled (infill is coming).
+        About 1 to 3 s for a 12 MP photo. Holes are filled with a soft stand-in; generative infill
+        is coming.
       </p>
 
       {s.error && (
@@ -164,6 +167,17 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
               </button>
             )}
           </div>
+          {out.result.mask_url && (
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={showMask.value}
+                onChange={(e) => (showMask.value = e.currentTarget.checked)}
+                data-testid="show-mask"
+              />
+              <span>Show hole mask</span>
+            </label>
+          )}
           <p class="muted small">Hold Space on the preview to compare quickly.</p>
         </div>
       )}

@@ -53,11 +53,18 @@ class SplatOptions:
     extra_channels: bool = False  # also return warped [discontinuity, stretch] flags first in ``extra``
 
 
-def _project(depth: torch.Tensor, R: torch.Tensor, t: torch.Tensor, f_px: float):
-    """Target-image position (up, vp) [px] and target z (Zp) [m] of every source pixel, as [H, W] maps."""
+def _project(
+    depth: torch.Tensor, R: torch.Tensor, t: torch.Tensor, f_px: float, out_wh: tuple[int, int] | None = None
+):
+    """Target-image position (up, vp) [px] and target z (Zp) [m] of every source pixel, as [H, W] maps.
+
+    ``out_wh`` is the target size when it differs from the source (the background layer is padded: both
+    canvases keep their principal point at the centre, so the same ``f_px`` works for both).
+    """
     dev = depth.device
     H, W = depth.shape
     cx, cy = (W - 1) / 2, (H - 1) / 2
+    tcx, tcy = ((out_wh[0] - 1) / 2, (out_wh[1] - 1) / 2) if out_wh else (cx, cy)
     v, u = torch.meshgrid(
         torch.arange(H, device=dev, dtype=torch.float32),
         torch.arange(W, device=dev, dtype=torch.float32),
@@ -69,8 +76,8 @@ def _project(depth: torch.Tensor, R: torch.Tensor, t: torch.Tensor, f_px: float)
     Xp = R[0, 0] * dx + R[1, 0] * dy + R[2, 0] * dz  # R^T (P - t)
     Yp = R[0, 1] * dx + R[1, 1] * dy + R[2, 1] * dz
     Zp = R[0, 2] * dx + R[1, 2] * dy + R[2, 2] * dz
-    up = f_px * Xp / Zp + cx
-    vp = f_px * Yp / Zp + cy
+    up = f_px * Xp / Zp + tcx
+    vp = f_px * Yp / Zp + tcy
     valid = (Zp > 1e-3) & torch.isfinite(up) & torch.isfinite(vp)
     return up, vp, Zp, valid
 
@@ -155,12 +162,15 @@ def splat(
     extra: torch.Tensor | None = None,
     options: SplatOptions | None = None,
     src_f_px: float | None = None,
+    out_size: tuple[int, int] | None = None,
     timings: dict | None = None,
 ) -> SplatResult:
     """Warp ``color`` [C, H, W] with ``depth`` [H, W] (z-depth, metres, finite) to the target camera ``cam``.
 
     ``cam`` must have the source's size; its ``f_px`` is also the source focal length unless ``src_f_px`` is
-    given. ``extra`` [K, H, W] is accumulated exactly like colour and returned normalised. With
+    given. With ``out_size=(width, height)`` the target canvas differs from the source (``cam`` then has the
+    target size and both principal points are the canvas centres). ``extra`` [K, H, W] is accumulated like
+    colour and returned normalised. With
     ``options.extra_channels`` the result's ``extra`` starts with two warped flag channels
     [discontinuity, stretch] (values in [0, 1]) followed by the caller's ``extra``.
     """
@@ -169,8 +179,9 @@ def splat(
     C, H, W = color.shape
     if depth.shape != (H, W):
         raise ValueError(f"depth {tuple(depth.shape)} does not match colour {(H, W)}")
-    if (cam.width, cam.height) != (W, H):
-        raise ValueError(f"camera is {cam.width}x{cam.height} but the source is {W}x{H}")
+    Wt, Ht = out_size if out_size is not None else (W, H)
+    if (cam.width, cam.height) != (Wt, Ht):
+        raise ValueError(f"camera is {cam.width}x{cam.height} but the target is {Wt}x{Ht}")
     R = cam.R.to(device=dev, dtype=torch.float32)
     t = cam.t.to(device=dev, dtype=torch.float32)
     f_src = float(src_f_px if src_f_px is not None else cam.f_px)
@@ -183,9 +194,9 @@ def splat(
             timings[name] = timings.get(name, 0.0) + (time.perf_counter() - t0) * 1000
 
     t0 = time.perf_counter()
-    up, vp, Zp, valid = _project(depth, R, t, f_src)
+    up, vp, Zp, valid = _project(depth, R, t, f_src, out_size)
     r, disc, stretch = _footprint(up, vp, valid, depth, opts)
-    keep = valid & (up > -1) & (up < W) & (vp > -1) & (vp < H)
+    keep = valid & (up > -1) & (up < Wt) & (vp > -1) & (vp < Ht)
     chans = [color.reshape(C, -1).to(torch.float32)]
     if opts.extra_channels:
         chans.append(torch.stack([disc.reshape(-1), stretch.reshape(-1)]).to(torch.float32))
@@ -207,18 +218,18 @@ def splat(
     del payload
 
     t0 = time.perf_counter()
-    zmin = torch.full((H * W,), float("inf"), device=dev)
+    zmin = torch.full((Ht * Wt,), float("inf"), device=dev)
     for kind, ub, vb, Zb, rb, _ in buckets:
-        for sl, idx, w, ok, taps in _batched_terms(kind, ub, vb, rb, H, W):
+        for sl, idx, w, ok, taps in _batched_terms(kind, ub, vb, rb, Ht, Wt):
             Zf = Zb[sl].repeat(taps)
             claim = ok & (w >= Z_CLAIM_MIN_WEIGHT)
             zmin.scatter_reduce_(0, idx, torch.where(claim, Zf, torch.full_like(Zf, float("inf"))), "amin")
     tick("pass1_zmin", t0)
 
     t0 = time.perf_counter()
-    acc = torch.zeros(H * W, P + 1, device=dev)
+    acc = torch.zeros(Ht * Wt, P + 1, device=dev)
     for kind, ub, vb, Zb, rb, pay in buckets:
-        for sl, idx, w, ok, taps in _batched_terms(kind, ub, vb, rb, H, W):
+        for sl, idx, w, ok, taps in _batched_terms(kind, ub, vb, rb, Ht, Wt):
             Zf = Zb[sl].repeat(taps)
             zm = zmin[idx]
             # surfaces behind the front one fade out; lighter-than-claim contributions in front keep weight w
@@ -237,12 +248,12 @@ def splat(
     s = ((wsum - opts.eps) / (3 * opts.eps)).clamp_(0, 1)
     alpha = s * s * (3 - 2 * s)
     zbuf = torch.where(hole, torch.full_like(zmin, float("inf")), zmin)
-    out_extra = norm[C:].reshape(P - C, H, W) if P > C else None
+    out_extra = norm[C:].reshape(P - C, Ht, Wt) if P > C else None
     tick("normalise", t0)
     return SplatResult(
-        image=norm[:C].reshape(C, H, W),
-        alpha=alpha.reshape(H, W),
-        hole=hole.reshape(H, W),
-        zbuf=zbuf.reshape(H, W),
+        image=norm[:C].reshape(C, Ht, Wt),
+        alpha=alpha.reshape(Ht, Wt),
+        hole=hole.reshape(Ht, Wt),
+        zbuf=zbuf.reshape(Ht, Wt),
         extra=out_extra,
     )

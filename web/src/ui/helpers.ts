@@ -53,6 +53,12 @@ export interface ErrorInfo {
 }
 
 const BY_CODE: Record<string, ErrorInfo> = {
+  background_missing: {
+    title: "Background not ready",
+    message:
+      "The soft background for this photo is still being prepared. Try again in a few seconds, or choose another hole option.",
+    action: "retry",
+  },
   unsupported_type: {
     title: "Not a supported image",
     message: `Use ${FORMATS_TEXT}.`,

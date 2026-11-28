@@ -24,6 +24,8 @@ from nvs.core.camera import make_camera
 from nvs.core.imageio import LoadedImage, load_image, save_image
 from nvs.core.types import DepthResult
 from nvs.pipeline import PRECISION
+from nvs.preview.layout import BACKGROUND_VERSION
+from nvs.render.compose import compose_background_layer
 from nvs.render.holes import classify_holes, fill_specks
 from nvs.render.limits import estimate_coverage, limit_orbit
 from nvs.render.splat import SplatOptions, splat
@@ -41,6 +43,7 @@ class SessionEntry:
     f_px: float
     source: tuple[torch.Tensor, LoadedImage] | None = None  # (rgb on CPU, image metadata) for full renders
     preview: tuple[torch.Tensor, torch.Tensor] | None = None  # (rgb, depth) at preview size
+    layer: tuple[torch.Tensor, torch.Tensor] | None = None  # background layer (rgb, depth), padded size
 
 
 class SessionGpuCache:
@@ -112,6 +115,24 @@ class SessionGpuCache:
         rgb, depth = entry.preview
         return rgb.to(device), depth.to(device)
 
+    @staticmethod
+    def layer(entry: SessionEntry, preview_dir: Path, device: str) -> tuple[torch.Tensor, torch.Tensor]:
+        """The background layer (padded colour and depth); ``background_missing`` if the session has none."""
+        bg = entry.meta.get("background")
+        if not isinstance(bg, dict) or int(bg.get("version", 0)) < BACKGROUND_VERSION:
+            raise JobError(
+                "background_missing",
+                "this photo has no background layer yet: request it with POST /api/sessions/<id>/background",
+            )
+        if entry.layer is None:
+            w, h = int(bg["width"]), int(bg["height"])
+            with Image.open(preview_dir / "bg_color.jpg") as im:
+                rgb = torch.from_numpy(np.asarray(im.convert("RGB")).copy()).permute(2, 0, 1).float() / 255
+            depth = np.frombuffer((preview_dir / "bg_depth.f16").read_bytes(), dtype="<f2").reshape(h, w)
+            entry.layer = (rgb, torch.from_numpy(depth.astype(np.float32)))
+        rgb, depth = entry.layer
+        return rgb.to(device), depth.to(device)
+
 
 CACHE = SessionGpuCache()
 
@@ -135,6 +156,28 @@ def _sync(device: str) -> None:
 
 def _pose(payload: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.tensor(payload["R"], dtype=torch.float32), torch.tensor(payload["t"], dtype=torch.float32)
+
+
+def compose_background(
+    entry: SessionEntry, session_dir: Path, device: str, rgb, depth, cam, fill_specks_on=True
+):
+    """Holes of the render from ``cam`` filled with the background layer of the session.
+
+    Returns a ``Composite`` (``image``, ``mask``, ``holes``, ``stats``). ``rgb`` and ``depth`` are the source
+    at the size of ``cam``. Reusable by the M4 infill job.
+    """
+    layer_rgb, layer_depth = CACHE.layer(entry, session_dir / "preview", device)
+    meta = entry.meta
+    return compose_background_layer(
+        rgb,
+        depth,
+        cam,
+        layer_rgb,
+        layer_depth,
+        (int(meta["preview_width"]), int(meta["preview_height"])),
+        float(meta["f_px_preview"]),
+        fill_specks_enabled=fill_specks_on,
+    )
 
 
 # -------------------------------------------------------------------------------------------------- jobs
@@ -222,21 +265,32 @@ def render(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         cam = make_camera(R, t, f_px, W, H)
     except ValueError as e:
         raise JobError("invalid_request", str(e)) from e
-    res = splat(rgb, depth, cam, options=SplatOptions(extra_channels=True))
-    t0 = stage("splat", t0)
-    ctx.check_cancel()
-    hm = classify_holes(res, depth, cam)
-    image = fill_specks(res.image, res.hole, hm.speck) if payload.get("fill_specks", True) else res.image
-    t0 = stage("classify", t0)
-    hole = hm.classes > 0
     mode = payload.get("hole", "alpha")
     alpha = None
-    if mode == "alpha":
-        alpha = res.alpha * (~hole).float()
+    mask_img = None
+    if mode == "background":
+        comp = compose_background(
+            entry, session_dir, dev, rgb, depth, cam, bool(payload.get("fill_specks", True))
+        )
+        hm = comp.holes
+        image = comp.image
+        mask_img = comp.mask
+        timings.update({f"bg_{k}": v for k, v in comp.stats["ms"].items()})
+        t0 = stage("compose", t0)
     else:
-        colour = torch.tensor(HOLE_COLOURS[mode], device=image.device)[:, None, None]
-        image = torch.where(hole[None], colour, image)
-    t0 = stage("compose", t0)
+        res = splat(rgb, depth, cam, options=SplatOptions(extra_channels=True))
+        t0 = stage("splat", t0)
+        ctx.check_cancel()
+        hm = classify_holes(res, depth, cam)
+        image = fill_specks(res.image, res.hole, hm.speck) if payload.get("fill_specks", True) else res.image
+        t0 = stage("classify", t0)
+        hole = hm.classes > 0
+        if mode == "alpha":
+            alpha = res.alpha * (~hole).float()
+        else:
+            colour = torch.tensor(HOLE_COLOURS[mode], device=image.device)[:, None, None]
+            image = torch.where(hole[None], colour, image)
+        t0 = stage("compose", t0)
 
     orbit = payload.get("orbit")
     if orbit:
@@ -271,6 +325,16 @@ def render(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         "coverage": hm.coverage,
         "ms": timings,
     }
+    if mask_img is not None:
+        mask_name = name.rsplit(".", 1)[0] + ".mask.png"
+        mask_tmp = out_dir / f"tmp-{os.getpid()}-{mask_name}"
+        try:
+            mask_u8 = (mask_img.clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+            Image.fromarray(mask_u8, "L").save(mask_tmp, "PNG", compress_level=3)
+            os.replace(mask_tmp, out_dir / mask_name)
+        finally:
+            mask_tmp.unlink(missing_ok=True)
+        out["mask_name"] = mask_name
     sidecar = final.with_suffix(RESULT_JSON)
     side_tmp = sidecar.with_name(f"tmp-{os.getpid()}-{sidecar.name}")
     side_tmp.write_text(json.dumps(out), encoding="utf-8")
