@@ -6,6 +6,7 @@ export {
   PreviewRenderer,
   RendererUnsupportedError,
   ShaderError,
+  type BackgroundLayerAssets,
   type CutMode,
   type DrawOptions,
   type PreviewMetaLite,

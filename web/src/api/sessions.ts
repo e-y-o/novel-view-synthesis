@@ -85,3 +85,14 @@ export function uploadSession(
     xhr.send(form);
   });
 }
+
+export type BackgroundState = "ready" | "missing" | "stale" | "failed";
+
+/** Ask the server to build the background layer (idempotent). Resolves with the queue state. */
+export const requestBackground = (id: string): Promise<{ state: string }> =>
+  api<{ state: string }>(`/api/sessions/${id}/background`, { method: "POST" });
+
+/** The session's current layer state (`GET /api/sessions/<id>`). */
+export const getBackgroundState = async (id: string): Promise<BackgroundState> =>
+  (await api<SessionDetail & { background_state: BackgroundState }>(`/api/sessions/${id}`))
+    .background_state;

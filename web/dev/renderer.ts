@@ -40,6 +40,8 @@ const urlOptions: Partial<DrawOptions> = {
   feather: flag("feather", true),
   skyBoundaryCut: flag("skycut", false),
   showSky: flag("sky", true),
+  backgroundMode: params.get("layer") === "0" ? "color" : "layer",
+  layerOnly: flag("layeronly", false),
 };
 if (params.get("bg") === "magenta") urlOptions.background = [1, 0, 1];
 if (params.get("bg") === "gray") urlOptions.background = [0.5, 0.5, 0.5];
@@ -366,6 +368,9 @@ function currentOptions(): DrawOptions {
     skyBoundaryCut: false,
     showSky: true,
     background: [0.14, 0.14, 0.14],
+    backgroundMode: "layer",
+    layerFade: 0.1,
+    layerOnly: false,
     ...merged,
   };
 }
@@ -534,3 +539,18 @@ Object.assign(window, {
   },
 });
 apply();
+
+// ---- background layer A/B (T05): L toggles layer/colour, O shows L1 only, hold P to peek behind --------------
+window.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "l" || e.key === "L") {
+    setOptions({ backgroundMode: currentOptions().backgroundMode === "layer" ? "color" : "layer" });
+  } else if (e.key === "o" || e.key === "O") {
+    setOptions({ layerOnly: !currentOptions().layerOnly });
+  } else if (e.key === "p" || e.key === "P") {
+    setOptions({ layerOnly: true });
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === "p" || e.key === "P") setOptions({ layerOnly: false });
+});

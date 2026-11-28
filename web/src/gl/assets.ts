@@ -1,5 +1,5 @@
 /** Fetch and decode the preview assets of a session (or of a generated fixture scene). */
-import type { PreviewMetaLite, SessionAssets } from "./PreviewRenderer";
+import type { BackgroundLayerAssets, PreviewMetaLite, SessionAssets } from "./PreviewRenderer";
 
 /** The `meta.json` fields this module reads (the file has more; unknown keys are ignored). */
 export interface PreviewMeta extends PreviewMetaLite {
@@ -18,6 +18,8 @@ export interface PreviewMeta extends PreviewMetaLite {
     orientation: number | null;
   };
   warnings?: string[];
+  /** Present when the server built the background layer (L1); see `docs/tickets/m3/README.md`. */
+  background?: { version: number; pad_x: number; pad_y: number; width: number; height: number };
 }
 
 export const SUPPORTED_SCHEMA = 1;
@@ -59,5 +61,44 @@ export async function fetchAssets(
   // Raw little-endian float16 bit patterns; every platform running a browser is little-endian.
   const depth = new Uint16Array(depthBuf);
   const color = await decode(await colorRes.blob());
-  return { color, depth, sky, meta };
+  const background = await fetchBackground(baseUrl, meta, decode);
+  return background ? { color, depth, sky, meta, background } : { color, depth, sky, meta };
+}
+
+/**
+ * The background layer files, or `null` when the session has none or they cannot be loaded or do not match
+ * `meta.background` (logged, never an error: the viewer works with L0 alone).
+ */
+export async function fetchBackground(
+  baseUrl: string,
+  meta: PreviewMeta,
+  decode: BitmapDecoder = (blob) => createImageBitmap(blob),
+): Promise<BackgroundLayerAssets | null> {
+  const bg = meta.background;
+  if (!bg) return null;
+  try {
+    const { pad_x: padX, pad_y: padY, width, height } = bg;
+    if (
+      width !== meta.preview_width + 2 * padX ||
+      height !== meta.preview_height + 2 * padY ||
+      padX < 0 ||
+      padY < 0
+    ) {
+      throw new Error("meta.background does not match the preview size");
+    }
+    const [depthRes, colorRes] = await Promise.all([
+      getOk(`${baseUrl}/bg_depth.f16`),
+      getOk(`${baseUrl}/bg_color.jpg`),
+    ]);
+    const buf = await depthRes.arrayBuffer();
+    if (buf.byteLength !== width * height * 2) throw new Error("bg_depth.f16 has the wrong size");
+    const color = await decode(await colorRes.blob());
+    if (color.width !== width || color.height !== height) {
+      throw new Error("bg_color.jpg does not match meta.background");
+    }
+    return { color, depth: new Uint16Array(buf), padX, padY, width, height };
+  } catch (e) {
+    console.warn("background layer unavailable, using the flat backdrop:", e);
+    return null;
+  }
 }

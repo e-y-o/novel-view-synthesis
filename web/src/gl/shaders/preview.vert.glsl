@@ -34,9 +34,14 @@ uniform bool uFeather;      // mode 1: soft alpha between uFade and uCutAt (fals
 uniform bool uSkyCut;       // always cut quads that straddle sky and non-sky
 uniform float uNear;
 uniform float uFar;
+// mode 2 = background layer L1 (M3): padded mesh, no cut, no feather; alpha fades over the outer part of the pad
+uniform vec2 uPad;          // pad in preview pixels (x, y)
+uniform vec2 uFrame;        // unpadded preview size
+uniform float uLayerFade;   // share of the pad (from the outside) over which L1 fades to the backdrop
 
 out vec2 vUv;
 flat out float vAlpha;
+out float vFade;
 
 const ivec2 CORNER[6] = ivec2[6](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1));
 
@@ -81,7 +86,7 @@ void main() {
     float zmax = max(max(z00, z10), max(z01, z11));
     float zmin = min(min(z00, z10), min(z01, z11));
     alpha = (zmax / zmin > uTau) ? 0.0 : 1.0;
-  } else {
+  } else if (uMode == 1) {
     float s00 = texelFetch(uSky, texelOf(g00), 0).r;
     float s10 = texelFetch(uSky, texelOf(g10), 0).r;
     float s01 = texelFetch(uSky, texelOf(g01), 0).r;
@@ -115,6 +120,11 @@ void main() {
   float z = texelFetch(uDepth, texelOf(g), 0).r;
   vec2 edge = vec2(g) * uImg / vec2(uCols, uRows);         // position in edge coordinates: 0 .. W
   vec3 Pc = camPos(g, z);
+  vFade = 1.0;
+  if (uMode == 2) {
+    vec2 d = max(uPad - edge, edge - (uPad + uFrame)) / uPad;   // > 0 outside the original frame
+    vFade = 1.0 - smoothstep(1.0 - uLayerFade, 1.0, max(d.x, d.y));
+  }
   vUv = edge / uImg;                                       // texture row 0 is the image's top row: no flip
   vec2 xy = uClipScale * vec2(Pc.x, -Pc.y);                // y down -> GL y up
   float zc = (uFar + uNear) / (uFar - uNear) * Pc.z - 2.0 * uFar * uNear / (uFar - uNear);

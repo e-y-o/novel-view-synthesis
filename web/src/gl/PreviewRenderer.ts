@@ -28,6 +28,18 @@ export interface PreviewMetaLite {
   depth: { max: number };
 }
 
+/** The classical background layer L1 (padded; see the M3 README contract). */
+export interface BackgroundLayerAssets {
+  /** sRGB colour, `width × height` (the padded size). Not closed by the renderer. */
+  color: ImageBitmap;
+  /** Raw float16 bit patterns of `bg_depth.f16` (metres), padded size. */
+  depth: Uint16Array;
+  padX: number;
+  padY: number;
+  width: number;
+  height: number;
+}
+
 /** Decoded preview assets (see the README contract). */
 export interface SessionAssets {
   /** sRGB colour, `preview_width × preview_height`, oriented. Not closed by the renderer. */
@@ -37,6 +49,8 @@ export interface SessionAssets {
   /** `sky.u8`: 255 sky, 0 otherwise, same size. */
   sky: Uint8Array;
   meta: PreviewMetaLite;
+  /** Background layer, when the session has one. */
+  background?: BackgroundLayerAssets;
 }
 
 export interface RendererOptions {
@@ -44,6 +58,8 @@ export interface RendererOptions {
   meshCols?: number;
   /** Enable GPU timer queries and `getError` checks after each render. Default false. */
   debug?: boolean;
+  /** Pixels per quad of the background layer mesh (it is low frequency). Default 4. */
+  layerCellPx?: number;
   /** Passed to `getContext`. Default false (MSAA is not needed and costs fill rate). */
   antialias?: boolean;
 }
@@ -77,6 +93,15 @@ export interface DrawOptions {
   showSky: boolean;
   /** Colour shown where the mesh is cut or absent, linear 0..1 RGB. Default neutral dark grey. */
   background: [number, number, number];
+  /**
+   * `"layer"` (default): draw the background layer L1 under the photo mesh when the session has one, so cut or
+   * faded parts of L0 show it. `"color"`: flat `background` only (the M2 look; for A/B and tests).
+   */
+  backgroundMode: "layer" | "color";
+  /** Share of the pad, counted from its outer edge, over which L1 fades into the backdrop colour. Default 0.1. */
+  layerFade: number;
+  /** Draw only L1 (debug: peek behind). Ignored without a layer. */
+  layerOnly: boolean;
 }
 
 export interface RendererStats {
@@ -116,6 +141,9 @@ const DEFAULTS: DrawOptions = {
   skyBoundaryCut: false,
   showSky: true,
   background: [0.14, 0.14, 0.14],
+  backgroundMode: "layer",
+  layerFade: 0.1,
+  layerOnly: false,
 };
 const NEAR = 0.02;
 const FRAME_WINDOW = 120;
@@ -127,6 +155,8 @@ interface Resources {
   depth: WebGLTexture;
   color: WebGLTexture;
   sky: WebGLTexture;
+  bgDepth: WebGLTexture;
+  bgColor: WebGLTexture;
   uniforms: Record<string, WebGLUniformLocation | null>;
 }
 
@@ -153,12 +183,28 @@ const UNIFORMS = [
   "uFar",
   "uShowSky",
   "uPass",
+  "uPad",
+  "uFrame",
+  "uLayerFade",
 ] as const;
+
+function checkLayer(bg: BackgroundLayerAssets, W: number, H: number): void {
+  if (
+    bg.width !== W + 2 * bg.padX ||
+    bg.height !== H + 2 * bg.padY ||
+    bg.depth.length !== bg.width * bg.height ||
+    bg.color.width !== bg.width ||
+    bg.color.height !== bg.height
+  ) {
+    throw new RangeError("background layer does not match the preview size");
+  }
+}
 
 export class PreviewRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
   private readonly meshCols: number;
+  private readonly layerCell: number;
   private readonly debug: boolean;
   private options: DrawOptions = { ...DEFAULTS, background: [...DEFAULTS.background] };
   private camera: CameraSpec = identityPose();
@@ -166,6 +212,7 @@ export class PreviewRenderer {
   private res: Resources | null = null;
   private fit: ContainFit | null = null;
   private fixedSize: [number, number] | null = null;
+  private layerReady = false;
   private lost = false;
   private onContextEvent: ((state: "lost" | "restored") => void) | null = null;
   private caps: GlCapabilities | null = null;
@@ -205,6 +252,7 @@ export class PreviewRenderer {
   constructor(canvas: HTMLCanvasElement, options: RendererOptions = {}) {
     this.canvas = canvas;
     this.meshCols = options.meshCols ?? 1024;
+    this.layerCell = Math.max(1, options.layerCellPx ?? 4);
     this.debug = options.debug ?? false;
     const gl = canvas.getContext("webgl2", {
       antialias: options.antialias ?? false,
@@ -249,10 +297,12 @@ export class PreviewRenderer {
     const depth = gl.createTexture();
     const color = gl.createTexture();
     const sky = gl.createTexture();
-    if (!vao || !depth || !color || !sky) {
+    const bgDepth = gl.createTexture();
+    const bgColor = gl.createTexture();
+    if (!vao || !depth || !color || !sky || !bgDepth || !bgColor) {
       throw new RendererUnsupportedError("Could not allocate WebGL objects (out of GPU memory?).");
     }
-    return { program, vao, depth, color, sky, uniforms };
+    return { program, vao, depth, color, sky, bgDepth, bgColor, uniforms };
   }
 
   private compile(type: number, source: string): WebGLShader {
@@ -306,6 +356,69 @@ export class PreviewRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.uploadBackground();
+  }
+
+  /** Upload L1 (if any) to its own texture units 3 and 4. A failure drops the layer, never the viewer. */
+  private uploadBackground(): void {
+    const gl = this.gl;
+    const res = this.res;
+    const layer = this.assets?.background;
+    this.layerReady = false;
+    if (!res || !layer) return;
+    while (gl.getError() !== gl.NO_ERROR) {
+      /* drain */
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, res.bgDepth);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.R16F,
+      layer.width,
+      layer.height,
+      0,
+      gl.RED,
+      gl.HALF_FLOAT,
+      layer.depth,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, res.bgColor);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, layer.color);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (gl.getError() !== gl.NO_ERROR) {
+      console.warn(
+        "PreviewRenderer: could not upload the background layer; using the flat backdrop",
+      );
+      return;
+    }
+    this.layerReady = true;
+  }
+
+  /**
+   * Attach (or, with `null`, remove) the background layer after `loadAssets`, e.g. when a backfill finishes.
+   * Sizes are validated like the other assets; a bad layer throws `RangeError` and changes nothing.
+   */
+  setBackground(layer: BackgroundLayerAssets | null): void {
+    this.assertLive();
+    const a = this.assets;
+    if (!a) throw new RangeError("setBackground needs loaded assets");
+    if (layer) checkLayer(layer, a.meta.preview_width, a.meta.preview_height);
+    this.assets = { ...a, background: layer ?? undefined };
+    this.uploadBackground();
+    this.requestRender();
+  }
+
+  /** True when a background layer is uploaded (whatever `backgroundMode` says). */
+  get hasLayer(): boolean {
+    return this.layerReady;
   }
 
   // ------------------------------------------------------------------------------------------ API
@@ -324,6 +437,7 @@ export class PreviewRenderer {
     if (assets.color.width !== W || assets.color.height !== H) {
       throw new RangeError("color image does not match the preview size");
     }
+    if (assets.background) checkLayer(assets.background, W, H);
     this.assets = assets;
     this.uploadAssets(assets);
     this.fit = null;
@@ -408,6 +522,26 @@ export class PreviewRenderer {
     gl.bindTexture(gl.TEXTURE_2D, res.color);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, res.sky);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    let query: WebGLQuery | null = null;
+    const timer = this.timer;
+    if (timer && !timer.pending) {
+      query = gl.createQuery();
+      if (query) gl.beginQuery(timer.ext.TIME_ELAPSED_EXT, query);
+    }
+    const layer =
+      this.options.backgroundMode === "layer" && this.layerReady ? a.background : undefined;
+    if (layer) {
+      this.drawLayer(res, a, layer, f, kx, ky);
+      if (this.options.layerOnly) {
+        this.endFrame(query, t0);
+        return;
+      }
+      gl.clear(gl.DEPTH_BUFFER_BIT); // L0 sorts only against itself: equal depths cannot z-fight with L1
+    }
     gl.uniform1i(u.uDepth ?? null, 0);
     gl.uniform1i(u.uColor ?? null, 1);
     gl.uniform1i(u.uSky ?? null, 2);
@@ -435,16 +569,6 @@ export class PreviewRenderer {
     gl.uniform1f(u.uFar ?? null, Math.max(a.meta.depth.max * 4, 50));
     gl.uniform1i(u.uShowSky ?? null, this.options.showSky ? 1 : 0);
 
-    gl.enable(gl.DEPTH_TEST);
-    gl.clearColor(bg[0], bg[1], bg[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    let query: WebGLQuery | null = null;
-    const timer = this.timer;
-    if (timer && !timer.pending) {
-      query = gl.createQuery();
-      if (query) gl.beginQuery(timer.ext.TIME_ELAPSED_EXT, query);
-    }
     const count = this.meshCols * rows * 6;
     gl.uniform1i(u.uPass ?? null, 0);
     gl.drawArrays(gl.TRIANGLES, 0, count); // opaque quads write depth
@@ -458,6 +582,55 @@ export class PreviewRenderer {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
+    this.endFrame(query, t0);
+  }
+
+  /** L1: the padded background mesh, opaque-ish (premultiplied, faded at the outer edge of the pad), no cut. */
+  private drawLayer(
+    res: Resources,
+    a: SessionAssets,
+    layer: BackgroundLayerAssets,
+    f: number,
+    kx: number,
+    ky: number,
+  ): void {
+    const gl = this.gl;
+    const u = res.uniforms;
+    const { preview_width: W, preview_height: H } = a.meta;
+    const cols = Math.ceil(layer.width / this.layerCell);
+    const rows = Math.ceil(layer.height / this.layerCell);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, res.bgDepth);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, res.bgColor);
+    gl.uniform1i(u.uDepth ?? null, 3);
+    gl.uniform1i(u.uColor ?? null, 4);
+    gl.uniform1i(u.uSky ?? null, 2); // unused in layer mode; keep a valid unit
+    gl.uniform1i(u.uCols ?? null, cols);
+    gl.uniform1i(u.uRows ?? null, rows);
+    gl.uniform2i(u.uImgI ?? null, layer.width, layer.height);
+    gl.uniform2f(u.uImg ?? null, layer.width, layer.height);
+    gl.uniform2f(u.uPad ?? null, Math.max(layer.padX, 1), Math.max(layer.padY, 1));
+    gl.uniform2f(u.uFrame ?? null, W, H);
+    gl.uniform1f(u.uLayerFade ?? null, Math.min(Math.max(this.options.layerFade, 0.001), 1));
+    gl.uniform1f(u.uF ?? null, f);
+    const R = this.camera.R;
+    gl.uniformMatrix3fv(u.uRt ?? null, false, new Float32Array([...R[0], ...R[1], ...R[2]]));
+    gl.uniform3f(u.uT ?? null, this.camera.t[0], this.camera.t[1], this.camera.t[2]);
+    gl.uniform2f(u.uClipScale ?? null, kx, ky);
+    gl.uniform1i(u.uMode ?? null, 2);
+    gl.uniform1f(u.uNear ?? null, NEAR);
+    gl.uniform1f(u.uFar ?? null, Math.max(a.meta.depth.max * 8, 100));
+    gl.uniform1i(u.uPass ?? null, 2);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, cols * rows * 6);
+    gl.disable(gl.BLEND);
+  }
+
+  private endFrame(query: WebGLQuery | null, t0: number): void {
+    const gl = this.gl;
+    const timer = this.timer;
     if (timer && query) {
       gl.endQuery(timer.ext.TIME_ELAPSED_EXT);
       timer.pending = query;
@@ -564,6 +737,8 @@ export class PreviewRenderer {
       gl.deleteTexture(res.depth);
       gl.deleteTexture(res.color);
       gl.deleteTexture(res.sky);
+      gl.deleteTexture(res.bgDepth);
+      gl.deleteTexture(res.bgColor);
       gl.deleteVertexArray(res.vao);
       gl.deleteProgram(res.program);
       if (this.timer?.pending) gl.deleteQuery(this.timer.pending);

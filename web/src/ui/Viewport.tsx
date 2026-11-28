@@ -6,7 +6,8 @@ import {
   medianDepthAround,
   type OrbitParams,
 } from "../camera";
-import { assetUrl } from "../api/sessions";
+import { assetUrl, getSession } from "../api/sessions";
+import { backfillBackground } from "../state/background";
 import { PreviewRenderer, RendererUnsupportedError, fetchAssets } from "../gl";
 import { showError } from "../state/session";
 import { holdCompare, renderState, startRender } from "../state/render";
@@ -51,7 +52,10 @@ export function Viewport({ id, filename, meshCols }: Props) {
 
     (async () => {
       try {
-        renderer = new PreviewRenderer(el, { meshCols });
+        renderer = new PreviewRenderer(el, {
+          meshCols,
+          debug: new URLSearchParams(location.search).has("gpu"), // GPU timer queries (benchmarks)
+        });
         if (renderer.capabilities.software) showSoftwareNotice();
         renderer.setContextListener((state) => {
           if (state === "restored") showResetNotice();
@@ -136,6 +140,21 @@ export function Viewport({ id, filename, meshCols }: Props) {
             controller,
             canvas: el,
           };
+        }
+        if (!assets.background) {
+          // an M2-era session: build the layer on the server and attach it when ready (no banner either way)
+          void backfillBackground(
+            id,
+            assetUrl(id, "").replace(/\/$/, ""),
+            async () => {
+              const detail = await getSession(id);
+              if (!detail.meta) throw new Error("session has no meta");
+              return detail.meta;
+            },
+            () => cancelled,
+          ).then((layer) => {
+            if (layer && !cancelled) r.setBackground(layer);
+          });
         }
         controllerSignal.value = controller;
         poseSignal.value = controller.orbit;

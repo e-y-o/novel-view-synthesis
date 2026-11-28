@@ -92,11 +92,12 @@ for (const scene of [
               out.set(raw.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
             return out;
           };
-          nvs.renderer.setOptions({ background: [0, 0, 0] });
+          // L0 parity only: the background layer would fill the holes the comparison relies on
+          nvs.renderer.setOptions({ background: [0, 0, 0], backgroundMode: "color" });
           const onBlack = read();
           nvs.renderer.setOptions({ background: [1, 1, 1] });
           const onWhite = read();
-          nvs.renderer.setOptions({ background: [0.14, 0.14, 0.14] });
+          nvs.renderer.setOptions({ background: [0.14, 0.14, 0.14], backgroundMode: "layer" });
 
           // the server's view of the same pose, holes magenta
           const body = {
