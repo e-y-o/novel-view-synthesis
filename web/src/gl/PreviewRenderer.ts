@@ -13,7 +13,7 @@
  */
 import { readCapabilities, type GlCapabilities } from "./capabilities";
 import type { CameraSpec } from "../camera";
-import { identityPose } from "../camera";
+import { applyRelief, identityPose } from "../camera";
 import { clipScale, containFit, meshRows, type ContainFit } from "./layout";
 import { canvasToImage as toImage, imageToCanvas as toCanvas } from "./layout";
 import fragSrc from "./shaders/preview.frag.glsl?raw";
@@ -113,6 +113,8 @@ export interface DrawOptions {
   showHoles: boolean;
   /** `f_target / f_source` (T08): above 1 zooms in, below 1 widens. Default 1. */
   fScale: number;
+  /** Depth strength (T09) in [0, 2]: depth becomes `p * (z / p) ** relief`, `p = meta.pivot_z`. Default 1. */
+  relief: number;
   /** Debug: draw the hole classes as flat red (invented) and blue (outside) instead of hatch, for mask tests. */
   holesFlat: boolean;
 }
@@ -159,6 +161,7 @@ const DEFAULTS: DrawOptions = {
   layerOnly: false,
   showHoles: false,
   fScale: 1,
+  relief: 1,
   holesFlat: false,
 };
 const NEAR = 0.02;
@@ -214,6 +217,8 @@ const UNIFORMS = [
   "uFrame",
   "uLayerFade",
   "uCover",
+  "uRelief",
+  "uPivotRef",
 ] as const;
 
 function checkLayer(bg: BackgroundLayerAssets, W: number, H: number): void {
@@ -811,8 +816,25 @@ export class PreviewRenderer {
     gl.uniform1i(u.uFeather ?? null, this.options.feather ? 1 : 0);
     gl.uniform1i(u.uSkyCut ?? null, this.options.skyBoundaryCut ? 1 : 0);
     gl.uniform1f(u.uNear ?? null, NEAR);
-    gl.uniform1f(u.uFar ?? null, Math.max(a.meta.depth.max * 4, 50));
+    gl.uniform1f(u.uFar ?? null, this.farPlane(a, 4, 50));
     gl.uniform1i(u.uShowSky ?? null, this.options.showSky ? 1 : 0);
+    this.setReliefUniforms(res, a);
+  }
+
+  /** Relief uniforms (both layers use the same remap) and a far plane that still contains the remapped scene. */
+  private setReliefUniforms(res: Resources, a: SessionAssets): void {
+    const gl = this.gl;
+    const u = res.uniforms;
+    const p = (a.meta as { pivot_z?: number }).pivot_z ?? 1;
+    gl.uniform1f(u.uRelief ?? null, this.options.relief);
+    gl.uniform1f(u.uPivotRef ?? null, p);
+  }
+
+  /** Far plane for the current relief: the remapped maximum depth times 4 (at least the M2 value), capped. */
+  private farPlane(a: SessionAssets, factor: number, min: number): number {
+    const p = (a.meta as { pivot_z?: number }).pivot_z ?? 1;
+    const maxZ = applyRelief(a.meta.depth.max, p, this.options.relief);
+    return Math.min(Math.max(maxZ * factor, min), 40000);
   }
 
   /** Uniforms and textures for the background layer L1 (units 3 and 4), mode 2. */
@@ -850,7 +872,8 @@ export class PreviewRenderer {
     gl.uniform2f(u.uClipScale ?? null, kx, ky);
     gl.uniform1i(u.uMode ?? null, 2);
     gl.uniform1f(u.uNear ?? null, NEAR);
-    gl.uniform1f(u.uFar ?? null, Math.max(a.meta.depth.max * 8, 100));
+    gl.uniform1f(u.uFar ?? null, this.farPlane(a, 8, 100));
+    this.setReliefUniforms(res, a);
     gl.uniform1i(u.uPass ?? null, 2);
   }
 

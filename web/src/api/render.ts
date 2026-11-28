@@ -93,6 +93,7 @@ export function poseKey(orbit: OrbitParams, o: RenderOptions, view?: ViewParams)
     o.hole,
     o.fillSpecks ? "s" : "n",
     ...(view && view.fScale !== 1 ? [`f${q(view.fScale)}`] : []),
+    ...(view && view.relief !== 1 ? [`r${q(view.relief)}`] : []),
   ].join("|");
 }
 

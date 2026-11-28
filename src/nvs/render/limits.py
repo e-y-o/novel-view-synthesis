@@ -16,6 +16,7 @@ import torch
 import torch.nn.functional as F
 
 from nvs.core.camera import make_camera, orbit_pose
+from nvs.core.depthmap import apply_relief, orbit_pivot_for_relief
 from nvs.core.view import ViewParams
 from nvs.render.holes import classify_holes
 from nvs.render.splat import SplatOptions, splat
@@ -37,6 +38,15 @@ def _reduce_depth(depth: torch.Tensor, max_mp: float) -> tuple[torch.Tensor, int
     return small, k
 
 
+def _relieved(depth: torch.Tensor, view: ViewParams | None, relief_ref: float | None) -> torch.Tensor:
+    """Depth with the relief of ``view`` applied about ``relief_ref`` (the session pivot); identity at 1."""
+    if view is None or view.relief == 1.0:
+        return depth
+    if relief_ref is None:
+        raise ValueError("relief needs relief_ref (the session reference depth)")
+    return apply_relief(depth, relief_ref, view.relief)
+
+
 def estimate_coverage(
     depth: torch.Tensor,
     f_px: float,
@@ -45,6 +55,7 @@ def estimate_coverage(
     *,
     max_mp: float = 0.25,
     view: ViewParams | None = None,
+    relief_ref: float | None = None,
 ) -> dict[str, float]:
     """Per-class hole fractions {"disocclusion", "stretch", "out_of_frame", "total"} for a target pose.
 
@@ -55,6 +66,7 @@ def estimate_coverage(
     h, w = small.shape
     f_small = f_px / k
     f_scale = (view or ViewParams()).f_scale
+    small = _relieved(small, view, relief_ref)
     cam = make_camera(cam_R, cam_t, f_small * f_scale, w, h)
     gray = torch.full((3, h, w), 0.5, device=small.device)
     res = splat(gray, small, cam, options=SplatOptions(extra_channels=True), src_f_px=f_small)
@@ -85,6 +97,7 @@ def limit_orbit(
     max_mp: float = 0.25,
     count_out_of_frame: bool = True,
     view: ViewParams | None = None,
+    relief_ref: float | None = None,
 ) -> LimitResult:
     """Largest ``scale`` in [0, 1] such that ``scale * (yaw, pitch, dolly, pan)`` keeps the total hole
     fraction at or below ``max_hole_fraction``. Out-of-frame holes count unless ``count_out_of_frame`` is
@@ -100,6 +113,9 @@ def limit_orbit(
     gray = torch.full((3, h, w), 0.5, device=small.device)
     f_small = f_px / k
     f_scale = (view or ViewParams()).f_scale
+    small = _relieved(small, view, relief_ref)
+    if view is not None and view.relief != 1.0:  # keep orbiting the same scene point
+        pivot_z = orbit_pivot_for_relief(pivot_z, relief_ref, view.relief)
 
     def fraction(scale: float) -> float:
         R, t = orbit_pose(

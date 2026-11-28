@@ -108,6 +108,7 @@ export class CameraController {
   private readonly onPickMode: ControllerOptions["onPickMode"];
   private depthAt: ControllerOptions["depthAt"];
   private softLimit: SoftLimit = (o) => o;
+  private pivotMap: ((z: number) => number) | null = null;
   private width = 1000;
   private focalPx = 1000;
   private frame = 0;
@@ -145,7 +146,7 @@ export class CameraController {
   }
 
   get camera(): CameraSpec {
-    return orbitPose(this.allowed);
+    return this.poseOf(this.allowed);
   }
 
   /** True while an animation or inertia is running. */
@@ -306,6 +307,28 @@ export class CameraController {
   }
 
   /** Change the pivot depth keeping the camera pose exactly unchanged. */
+  /**
+   * Map the pivot depth to the one the pose is built from (depth strength, T09): with relief the scene point the
+   * user orbits around sits at `p·(z/p)^s`. Dolly and pan scale with the same ratio. `null` removes the map.
+   */
+  setPivotMap(map: ((z: number) => number) | null): void {
+    this.pivotMap = map;
+    this.dirty = true;
+    this.onChange?.(copy(this.allowed), this.poseOf(this.allowed));
+  }
+
+  private poseOf(o: OrbitParams): CameraSpec {
+    if (!this.pivotMap) return orbitPose(o);
+    const mapped = this.pivotMap(o.pivotZ);
+    const k = mapped / o.pivotZ;
+    return orbitPose({
+      ...o,
+      pivotZ: mapped,
+      dolly: o.dolly * k,
+      pan: [o.pan[0] * k, o.pan[1] * k],
+    });
+  }
+
   setPivot(pivotZ: number): void {
     if (!(pivotZ > 0)) throw new RangeError("pivotZ must be positive");
     this.stopMotion();
@@ -462,7 +485,7 @@ export class CameraController {
 
     if (this.dirty) {
       this.dirty = false;
-      this.onChange?.(copy(this.allowed), orbitPose(this.allowed));
+      this.onChange?.(copy(this.allowed), this.poseOf(this.allowed));
     }
     if (this.moving) this.schedule();
   }

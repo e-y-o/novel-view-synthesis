@@ -24,14 +24,9 @@ import math
 
 import torch
 
-RELIEF_MIN, RELIEF_MAX = 0.0, 2.0
+from nvs.core.view import RELIEF_MAX, RELIEF_MIN, check_relief  # noqa: F401  (re-exported)
+
 RELIEF_MIN_Z, RELIEF_MAX_Z = 0.05, 5000.0
-
-
-def check_relief(s: float) -> float:
-    if not (math.isfinite(s) and RELIEF_MIN <= s <= RELIEF_MAX):
-        raise ValueError(f"relief must be a finite number in [{RELIEF_MIN:g}, {RELIEF_MAX:g}]")
-    return float(s)
 
 
 def apply_relief(depth: torch.Tensor, p: float, s: float) -> torch.Tensor:

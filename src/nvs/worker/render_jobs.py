@@ -21,6 +21,7 @@ from PIL import Image
 
 from nvs.cache import DepthCache, cache_key
 from nvs.core.camera import make_camera
+from nvs.core.depthmap import apply_relief
 from nvs.core.imageio import LoadedImage, load_image, save_image
 from nvs.core.types import DepthResult
 from nvs.core.view import ViewParams
@@ -162,6 +163,11 @@ def _view(payload: dict[str, Any]) -> ViewParams:
         raise JobError("invalid_request", str(e)) from e
 
 
+def _pivot_ref(entry: SessionEntry) -> float:
+    """The reference depth of the relief remap: the session pivot (``meta.pivot_z``)."""
+    return float(entry.meta.get("pivot_z") or 1.0)
+
+
 def _pose(payload: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.tensor(payload["R"], dtype=torch.float32), torch.tensor(payload["t"], dtype=torch.float32)
 
@@ -183,6 +189,8 @@ def compose_background(
     at the size of ``cam``. Reusable by the M4 infill job.
     """
     layer_rgb, layer_depth = CACHE.layer(entry, session_dir / "preview", device)
+    if view is not None and view.relief != 1.0:
+        layer_depth = apply_relief(layer_depth, _pivot_ref(entry), view.relief)
     meta = entry.meta
     return compose_background_layer(
         rgb,
@@ -207,7 +215,9 @@ def coverage(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     _sync(dev)
     t0 = time.perf_counter()
     try:
-        cov = estimate_coverage(entry.depth, entry.f_px, R, t, view=_view(payload))  # reduces to 0.25 MP
+        cov = estimate_coverage(
+            entry.depth, entry.f_px, R, t, view=_view(payload), relief_ref=_pivot_ref(entry)
+        )  # reduces to 0.25 MP
     except ValueError as e:
         raise JobError("invalid_request", str(e)) from e
     _sync(dev)
@@ -233,6 +243,7 @@ def limit(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
             dolly=float(o.get("dolly", 0.0)),
             pan=(float(o["pan"][0]), float(o["pan"][1])) if o.get("pan") else (0.0, 0.0),
             view=_view(payload),
+            relief_ref=_pivot_ref(entry),
         )
     except ValueError as e:
         raise JobError("invalid_request", str(e)) from e
@@ -281,6 +292,8 @@ def render(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
 
     R, t = _pose(payload)
     view = _view(payload)
+    if view.relief != 1.0:  # true depth stays in the cache and the assets; the remap is applied here only
+        depth = apply_relief(depth, _pivot_ref(entry), view.relief)
     try:
         cam = make_camera(R, t, f_px * view.f_scale, W, H)  # the camera carries the *target* focal length
     except ValueError as e:

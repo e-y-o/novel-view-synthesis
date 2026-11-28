@@ -39,11 +39,21 @@ uniform vec2 uPad;          // pad in preview pixels (x, y)
 uniform vec2 uFrame;        // unpadded preview size
 uniform float uLayerFade;   // share of the pad (from the outside) over which L1 fades to the backdrop
 
+uniform float uRelief;     // depth strength s (T09): z' = p * (z / p)^s, 1 = identity
+uniform float uPivotRef;    // p, the session reference depth (meta.pivot_z)
+
 out vec2 vUv;
 flat out float vAlpha;
 out float vFade;
 
 const ivec2 CORNER[6] = ivec2[6](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1));
+
+// Depth of a texel after the relief remap; identical to apply_relief() in Python (clamped to 0.05 .. 5000 m).
+float depthAt(ivec2 texel) {
+  float z = texelFetch(uDepth, texel, 0).r;
+  if (uRelief == 1.0) return z;
+  return clamp(uPivotRef * exp(uRelief * log(max(z / uPivotRef, 1.0e-12))), 0.05, 5000.0);
+}
 
 // Depth/sky texel for a mesh grid coordinate: clamp(floor(g * size / cols)), integer arithmetic (see gridTexel).
 ivec2 texelOf(ivec2 g) {
@@ -76,10 +86,10 @@ void main() {
   ivec2 g10 = qc + ivec2(1, 0);
   ivec2 g01 = qc + ivec2(0, 1);
   ivec2 g11 = qc + ivec2(1, 1);
-  float z00 = texelFetch(uDepth, texelOf(g00), 0).r;
-  float z10 = texelFetch(uDepth, texelOf(g10), 0).r;
-  float z01 = texelFetch(uDepth, texelOf(g01), 0).r;
-  float z11 = texelFetch(uDepth, texelOf(g11), 0).r;
+  float z00 = depthAt(texelOf(g00));
+  float z10 = depthAt(texelOf(g10));
+  float z01 = depthAt(texelOf(g01));
+  float z11 = depthAt(texelOf(g11));
 
   float alpha = 1.0;
   if (uMode == 0) {
@@ -117,7 +127,7 @@ void main() {
   }
   vAlpha = alpha;
 
-  float z = texelFetch(uDepth, texelOf(g), 0).r;
+  float z = depthAt(texelOf(g));
   vec2 edge = vec2(g) * uImg / vec2(uCols, uRows);         // position in edge coordinates: 0 .. W
   vec3 Pc = camPos(g, z);
   vFade = 1.0;

@@ -27,6 +27,7 @@ interface Pose {
   yaw: number;
   pitch: number;
   fScale?: number;
+  relief?: number;
 }
 const POSES: Pose[] = [
   { yaw: 4, pitch: 0 },
@@ -36,6 +37,8 @@ const POSES: Pose[] = [
   { yaw: 0, pitch: 4 },
   { yaw: 6, pitch: 0, fScale: 0.8 },
   { yaw: 6, pitch: 0, fScale: 1.25 },
+  { yaw: 6, pitch: 0, relief: 0.5 },
+  { yaw: 6, pitch: 0, relief: 1.5 },
 ];
 
 interface Metrics {
@@ -55,7 +58,7 @@ for (const scene of [
 ]) {
   test.describe(`parity: ${scene.name} scene`, () => {
     for (const pose of POSES) {
-      test(`yaw ${pose.yaw}, pitch ${pose.pitch}${pose.fScale ? `, f_scale ${pose.fScale}` : ""}`, async ({
+      test(`yaw ${pose.yaw}, pitch ${pose.pitch}${pose.fScale ? `, f_scale ${pose.fScale}` : ""}${pose.relief ? `, relief ${pose.relief}` : ""}`, async ({
         page,
       }, info) => {
         await openApp(page);
@@ -90,7 +93,7 @@ for (const scene of [
           });
           const cam = nvs.controller.camera;
           nvs.renderer.setCamera(cam);
-          nvs.renderer.setOptions({ fScale: p.fScale ?? 1 });
+          nvs.renderer.setOptions({ fScale: p.fScale ?? 1, relief: p.relief ?? 1 });
 
           const gl = nvs.canvas.getContext("webgl2") as WebGL2RenderingContext;
           const read = (): Uint8Array => {
@@ -114,7 +117,14 @@ for (const scene of [
             R: cam.R,
             t: cam.t,
             size: "preview",
-            ...(p.fScale ? { view: { f_scale: p.fScale } } : {}),
+            ...(p.fScale || p.relief
+              ? {
+                  view: {
+                    ...(p.fScale ? { f_scale: p.fScale } : {}),
+                    ...(p.relief ? { relief: p.relief } : {}),
+                  },
+                }
+              : {}),
             hole: "magenta",
             fill_specks: false,
             format: "png",
@@ -195,7 +205,7 @@ for (const scene of [
           };
           const [bc, bn] = centroid(onBlack, null);
           const [sc, sn] = centroid(server, null);
-          nvs.renderer.setOptions({ fScale: 1 });
+          nvs.renderer.setOptions({ fScale: 1, relief: 1 });
           nvs.renderer.setFixedSize(null);
           return {
             mae: n ? sum / n : NaN,

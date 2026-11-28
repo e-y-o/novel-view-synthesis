@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from nvs.api.errors import ApiError
 from nvs.api.sessions import SessionStore
-from nvs.core.view import check_f_scale
+from nvs.core.view import check_f_scale, check_relief
 from nvs.jobs.scheduler import JobHandle, JobOutcome, Priority, Scheduler
 from nvs.preview.layout import BACKGROUND_VERSION, background_state
 
@@ -109,11 +109,17 @@ class ViewBody(BaseModel):
     """Virtual camera settings that do not move the camera (``f_scale`` T08, ``relief`` T09)."""
 
     f_scale: float = 1.0
+    relief: float = 1.0
 
     @field_validator("f_scale")
     @classmethod
     def _f_scale(cls, v: float) -> float:
         return check_f_scale(v)
+
+    @field_validator("relief")
+    @classmethod
+    def _relief(cls, v: float) -> float:
+        return check_relief(v)
 
 
 class PoseBody(BaseModel):
@@ -199,6 +205,7 @@ def result_name(body: RenderBody, hole: str) -> str:
             body.format,
             BACKGROUND_VERSION if hole == "background" else 0,
             round(body.view.f_scale, 4) if body.view else 1.0,
+            round(body.view.relief, 4) if body.view else 1.0,
         ]
     )
     return f"{hashlib.sha1(key.encode()).hexdigest()[:12]}.{body.format}"

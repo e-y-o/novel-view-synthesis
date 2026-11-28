@@ -10,7 +10,7 @@
  * (`R: [[..],[..],[..]]`). All maths runs in float64 (JS numbers).
  */
 
-import { viewToJson, type ViewParams } from "./view";
+import { viewToJson, type ViewJson, type ViewParams } from "./view";
 
 /** A 3-vector: metres for points and translations. */
 export type Vec3 = [number, number, number];
@@ -61,7 +61,7 @@ export interface PoseJson {
   t: Vec3;
   orbit?: OrbitJson;
   /** Virtual camera settings; omitted for the default view (T08). */
-  view?: { f_scale: number };
+  view?: ViewJson;
 }
 
 /** Fraction of `pivotZ` the camera may approach the pivot by dollying. Same value as Python. */

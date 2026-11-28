@@ -189,11 +189,23 @@ export class ViewerLogic {
     }
   }
 
-  /** The view settings changed: refresh the coverage for the current pose and the limits. */
+  private viewTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * The shared `viewParams` changed (FOV, relief): refresh the coverage at once and, once the slider settles
+   * (300 ms), the limit probes, which are four server calls.
+   */
+  viewChanged(): void {
+    if (this.disposed) return;
+    this.onChange(this.controller.orbit, this.controller.camera);
+    if (this.viewTimer) clearTimeout(this.viewTimer);
+    this.viewTimer = setTimeout(() => void this.applySettings(), 300);
+  }
+
+  /** Set the view and refresh. */
   setView(view: ViewParams): void {
     viewParams.value = checkView(view);
-    this.onChange(this.controller.orbit, this.controller.camera);
-    void this.applySettings();
+    this.viewChanged();
   }
 
   /** Interaction settled: ask for the exact limit and animate back inside it if the view went too far. */
@@ -234,6 +246,7 @@ export class ViewerLogic {
 
   dispose(): void {
     this.disposed = true;
+    if (this.viewTimer) clearTimeout(this.viewTimer);
     this.loop.dispose();
     this.probeAbort?.abort();
     this.commitAbort?.abort();

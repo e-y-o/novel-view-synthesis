@@ -1,4 +1,4 @@
-import { effect, signal } from "@preact/signals";
+import { effect, signal, untracked } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   CameraController,
@@ -13,6 +13,8 @@ import { showError } from "../state/session";
 import { holdCompare, renderState, showResult, startRender } from "../state/render";
 import { showHoles, toggleHoles } from "../state/holes";
 import { ViewerLogic } from "../state/viewer";
+import { viewParams } from "../state/viewParams";
+import { pivotForRelief } from "../camera";
 import { GlNotice, clearGlNotice, showResetNotice, showSoftwareNotice } from "./GlNotice";
 
 /** The live controller and pose, for the panel (reset button, pose readout, pick toggle). */
@@ -50,6 +52,7 @@ export function Viewport({ id, filename, meshCols }: Props) {
     let detach: (() => void) | null = null;
     let observer: ResizeObserver | null = null;
     let stopHoles: (() => void) | null = null;
+    let stopView: (() => void) | null = null;
     setReady(false);
 
     (async () => {
@@ -136,6 +139,20 @@ export function Viewport({ id, filename, meshCols }: Props) {
             Boolean(renderState.value.outcome) && (showResult.value || holdCompare.value);
           r.setOptions({ showHoles: showHoles.value && !resultShown });
         });
+        // virtual camera settings (FOV, relief): renderer options, orbit pivot map, coverage and limits follow
+        const pivotRef = assets.meta.pivot_z;
+        let firstView = true; // the viewer logic already probes at creation
+        stopView = effect(() => {
+          const v = viewParams.value; // the only tracked read: everything below must not subscribe
+          untracked(() => {
+            r.setOptions({ fScale: v.fScale, relief: v.relief });
+            controller?.setPivotMap(
+              v.relief === 1 ? null : (z) => pivotForRelief(z, pivotRef, v.relief),
+            );
+            if (firstView) firstView = false;
+            else logic?.viewChanged();
+          });
+        });
         observer = new ResizeObserver(() => {
           r.resize();
           sync();
@@ -181,6 +198,7 @@ export function Viewport({ id, filename, meshCols }: Props) {
     return () => {
       cancelled = true;
       stopHoles?.();
+      stopView?.();
       detach?.();
       keyCleanup?.();
       delete (window as unknown as { __nvs?: unknown }).__nvs;
