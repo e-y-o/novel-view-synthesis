@@ -7,7 +7,7 @@ describe("focal helpers", () => {
     const land = horizontalFovDeg(26, 4000, 3000);
     const port = horizontalFovDeg(26, 3000, 4000);
     expect(land).toBeGreaterThan(port);
-    expect(land).toBeCloseTo(67.9, 0); // 26 mm eq. on a 4:3 frame
+    expect(land).toBeCloseTo(67.3, 0); // 26 mm eq. on a 4:3 frame
     expect(horizontalFovDeg(50, 6000, 4000)).toBeCloseTo(39.6, 0);
   });
   it("round-trips with equivalentMm", () => {
