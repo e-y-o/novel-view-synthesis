@@ -1,4 +1,5 @@
 export * from "./assets";
+export * from "./capabilities";
 export * from "./cutRule";
 export * from "./layout";
 export {

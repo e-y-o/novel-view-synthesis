@@ -135,6 +135,8 @@ requestAnimationFrame(benchFrame);
 const gl = canvas.getContext("webgl2") as WebGL2RenderingContext;
 const dbg = gl.getExtension("WEBGL_debug_renderer_info");
 const gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "unknown GPU";
+const caps = renderer.capabilities;
+(window as unknown as { __caps?: unknown }).__caps = caps;
 let errorLog: number[] = [];
 function optionsLabel(): string {
   const o = currentOptions();

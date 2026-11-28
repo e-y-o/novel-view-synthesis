@@ -11,6 +11,7 @@
  * given (it keeps it to restore the textures after a lost context). See `layout.ts` for the canvas/image
  * coordinate mapping.
  */
+import { readCapabilities, type GlCapabilities } from "./capabilities";
 import type { CameraSpec } from "../camera";
 import { identityPose } from "../camera";
 import { clipScale, containFit, meshRows, type ContainFit } from "./layout";
@@ -166,6 +167,8 @@ export class PreviewRenderer {
   private fit: ContainFit | null = null;
   private fixedSize: [number, number] | null = null;
   private lost = false;
+  private onContextEvent: ((state: "lost" | "restored") => void) | null = null;
+  private caps: GlCapabilities | null = null;
   private disposed = false;
   private dirty = false;
   private raf = 0;
@@ -184,6 +187,7 @@ export class PreviewRenderer {
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     if (this.timer) this.timer.pending = null;
+    this.onContextEvent?.("lost");
   };
   private readonly onRestored = (): void => {
     this.lost = false;
@@ -191,9 +195,11 @@ export class PreviewRenderer {
       this.res = this.createResources();
       if (this.assets) this.uploadAssets(this.assets);
       this.resize();
+      this.requestRender();
     } catch (e) {
       console.error("PreviewRenderer: could not restore after context loss", e);
     }
+    this.onContextEvent?.("restored");
   };
 
   constructor(canvas: HTMLCanvasElement, options: RendererOptions = {}) {
@@ -526,6 +532,17 @@ export class PreviewRenderer {
   /** The current contain-fit, or `null` before assets are loaded. */
   get layout(): ContainFit | null {
     return this.fit;
+  }
+
+  /** Capability summary of the live context (renderer string, software flag, limits). */
+  get capabilities(): GlCapabilities {
+    this.caps ??= readCapabilities(this.gl);
+    return this.caps;
+  }
+
+  /** Called when the context is lost and when it is restored (textures are re-uploaded first). */
+  setContextListener(fn: ((state: "lost" | "restored") => void) | null): void {
+    this.onContextEvent = fn;
   }
 
   /** True while the WebGL context is lost (drawing is suspended until it is restored). */

@@ -11,6 +11,7 @@ import { PreviewRenderer, RendererUnsupportedError, fetchAssets } from "../gl";
 import { showError } from "../state/session";
 import { holdCompare, renderState, startRender } from "../state/render";
 import { ViewerLogic } from "../state/viewer";
+import { GlNotice, clearGlNotice, showResetNotice, showSoftwareNotice } from "./GlNotice";
 
 /** The live controller and pose, for the panel (reset button, pose readout, pick toggle). */
 export const controllerSignal = signal<CameraController | null>(null);
@@ -51,6 +52,10 @@ export function Viewport({ id, filename, meshCols }: Props) {
     (async () => {
       try {
         renderer = new PreviewRenderer(el, { meshCols });
+        if (renderer.capabilities.software) showSoftwareNotice();
+        renderer.setContextListener((state) => {
+          if (state === "restored") showResetNotice();
+        });
         const assets = await fetchAssets(assetUrl(id, "").replace(/\/$/, ""));
         if (cancelled) return;
         await renderer.loadAssets(assets);
@@ -154,16 +159,20 @@ export function Viewport({ id, filename, meshCols }: Props) {
       renderer?.dispose();
       controllerSignal.value = null;
       poseSignal.value = null;
+      clearGlNotice();
     };
   }, [id, meshCols]);
 
   return (
-    <canvas
-      ref={canvas}
-      class={`viewport-canvas${ready ? " ready" : ""}`}
-      role="application"
-      aria-roledescription="3D preview"
-      aria-label="3D preview of your photo. Drag to orbit, scroll to zoom, double-click to reset, arrow keys to orbit."
-    />
+    <>
+      <canvas
+        ref={canvas}
+        class={`viewport-canvas${ready ? " ready" : ""}`}
+        role="application"
+        aria-roledescription="3D preview"
+        aria-label="3D preview of your photo. Drag to orbit, scroll to zoom, double-click to reset, arrow keys to orbit."
+      />
+      <GlNotice />
+    </>
   );
 }

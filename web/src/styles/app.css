@@ -602,3 +602,13 @@ a.btn {
   height: auto;
   object-fit: contain;
 }
+
+.gl-notice {
+  position: absolute;
+  left: var(--space-3);
+  right: var(--space-3);
+  top: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  z-index: 5;
+}
