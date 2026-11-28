@@ -55,7 +55,8 @@ export async function fetchLimit(
 /** Errors that mean "a newer request replaced this one" or "we cancelled it": never shown to the user. */
 export function isBenign(e: unknown): boolean {
   if (e instanceof DOMException && e.name === "AbortError") return true;
-  if (e instanceof ApiError) return e.code === "superseded" || e.code === "cancelled";
+  if (e instanceof ApiError)
+    return e.code === "superseded" || e.code === "cancelled" || e.code === "recomputing";
   return false;
 }
 

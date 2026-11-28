@@ -93,6 +93,7 @@ def make_sessions_router(
     on_deleted: Callable[[str], None] | None = None,
     on_background: Callable[[str], str] | None = None,
     on_intrinsics: Callable[[str, dict | None], None] | None = None,
+    depth_cached: Callable[[dict | None], bool] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/sessions")
 
@@ -127,7 +128,13 @@ def make_sessions_router(
     async def get_session(session_id: str) -> dict:
         session = require(session_id)
         meta = await run_in_threadpool(store.meta, session_id) if session.state == "ready" else None
-        return {**_summary(session), "meta": meta, "background_state": background_state(meta)}
+        cached = depth_cached(meta) if depth_cached is not None else None
+        return {
+            **_summary(session),
+            "meta": meta,
+            "background_state": background_state(meta),
+            "depth_cached": cached,
+        }
 
     @router.post("/{session_id}/background", status_code=202)
     async def backfill_background(session_id: str) -> dict:

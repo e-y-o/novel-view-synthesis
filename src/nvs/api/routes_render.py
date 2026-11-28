@@ -219,7 +219,7 @@ def _with_urls(info: dict[str, Any], session_id: str, url: str) -> dict[str, Any
     return out
 
 
-def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> APIRouter:
+def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir, recover=None) -> APIRouter:
     router = APIRouter(prefix="/api/sessions")
 
     def require_ready(session_id: str):
@@ -237,7 +237,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             "cache_dir": str(cache_dir),
         }
 
-    async def run(request: Request, handle: JobHandle) -> dict[str, Any]:
+    async def run(request: Request, handle: JobHandle, session_id: str | None = None) -> dict[str, Any]:
         """Wait for the job; cancel it if the client goes away; map every outcome to a result or an error."""
         waiter = asyncio.ensure_future(handle.result())
         try:
@@ -258,6 +258,17 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             raise ApiError(409, "cancelled", "the request was cancelled")
         err = outcome.error or {"code": "internal", "message": "job failed"}
         code = err.get("code", "internal")
+        if code == "depth_missing" and recover is not None and session_id is not None:
+            # the cache evicted this photo's depth: recompute it once from the original, then ask the client
+            # to retry. A failure right after a recovery is real and surfaces as depth_missing.
+            state = recover(session_id)
+            if state in ("started", "pending"):
+                raise ApiError(
+                    409,
+                    "recomputing",
+                    "recomputing the depth of this photo; try again in a moment",
+                    {"Retry-After": "2"},
+                )
         raise ApiError(STATUS_FOR_CODE.get(code, 500), code, err.get("message", "job failed"))
 
     @router.post("/{session_id}/coverage")
@@ -270,7 +281,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             session=session_id,
             coalesce_key=f"cov:{session_id}",
         )
-        data = await run(request, handle)
+        data = await run(request, handle, session_id)
         return {"coverage": data["coverage"], "ms": data["ms"]}
 
     @router.post("/{session_id}/limit")
@@ -289,7 +300,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             session=session_id,
             coalesce_key=f"lim:{session_id}",
         )
-        data = await run(request, handle)
+        data = await run(request, handle, session_id)
         return {k: v for k, v in data.items() if k != "ms"}
 
     @router.post("/{session_id}/render")
@@ -330,7 +341,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             priority=Priority.RENDER,
             session=session_id,
         )
-        data = await run(request, handle)
+        data = await run(request, handle, session_id)
         return _with_urls(data, session_id, url)
 
     @router.get("/{session_id}/results/{name}")

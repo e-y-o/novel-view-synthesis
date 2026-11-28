@@ -106,3 +106,15 @@ export const putIntrinsics = (id: string, body: IntrinsicsRequest): Promise<{ st
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+
+export interface CacheStatus {
+  bytes: number;
+  entries: number;
+  max_bytes: number;
+}
+
+export const getCacheStatus = async (): Promise<CacheStatus> =>
+  (await api<{ cache: CacheStatus }>("/api/status")).cache;
+
+export const clearCache = (): Promise<CacheStatus> =>
+  api<CacheStatus>("/api/cache", { method: "DELETE" });

@@ -48,7 +48,9 @@ async def _pump(ws: WebSocket, sub: Subscription) -> None:
             pass
 
 
-def make_events_router(hub: EventHub, store: SessionStore, scheduler: Scheduler) -> APIRouter:
+def make_events_router(
+    hub: EventHub, store: SessionStore, scheduler: Scheduler, cache_info=None
+) -> APIRouter:
     router = APIRouter()
 
     @router.websocket("/api/events")
@@ -74,6 +76,9 @@ def make_events_router(hub: EventHub, store: SessionStore, scheduler: Scheduler)
 
     @router.get("/api/status")
     async def status() -> dict:
-        return scheduler.status()
+        out = scheduler.status()
+        if cache_info is not None:
+            out["cache"] = cache_info()
+        return out
 
     return router

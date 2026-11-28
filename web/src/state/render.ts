@@ -76,6 +76,7 @@ export async function startRender(
   orbit: OrbitParams,
   filename: string,
   deps: RenderDeps = defaultDeps,
+  retried = false,
 ): Promise<boolean> {
   if (renderState.value.status === "running") return false;
   const options = renderOptions.value;
@@ -114,6 +115,12 @@ export async function startRender(
       };
     } else {
       const code = e instanceof ApiError ? e.code : "unknown";
+      if (code === "recomputing" && !retried) {
+        stopTicker();
+        await new Promise((r) => setTimeout(r, 2500));
+        renderState.value = { ...renderState.value, status: "idle" };
+        return startRender(id, camera, orbit, filename, deps, true);
+      }
       if (code === "background_missing") void requestBackground(id).catch(() => undefined);
       const info = describeError(
         code,

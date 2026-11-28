@@ -49,7 +49,9 @@ def analyze(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     device = "cpu" if stub else "cuda"
     timings = _Timings(cuda=not stub)
     model = payload.get("model") or ctx.state.config.depth_model
-    cache = DepthCache(Path(payload["cache_dir"])) if payload.get("cache_dir") else DepthCache()
+    cap = payload.get("cache_max_bytes")
+    kw = {"max_bytes": int(cap)} if cap is not None else {}
+    cache = DepthCache(Path(payload["cache_dir"]), **kw) if payload.get("cache_dir") else DepthCache(**kw)
 
     def progress(phase: str, pct: float) -> None:
         ctx.progress(pct, phase=phase)

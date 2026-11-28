@@ -53,6 +53,12 @@ export interface ErrorInfo {
 }
 
 const BY_CODE: Record<string, ErrorInfo> = {
+  recomputing: {
+    title: "Recomputing depth…",
+    message:
+      "The saved depth for this photo was cleared to free space. It is being recomputed; try again in a moment.",
+    action: "retry",
+  },
   background_missing: {
     title: "Background not ready",
     message:

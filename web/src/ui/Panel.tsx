@@ -11,6 +11,7 @@ import { viewParams } from "../state/viewParams";
 import { defaultView } from "../camera";
 import { CoverageMeter } from "./CoverageMeter";
 import { ViewControls } from "./ViewControls";
+import { Storage } from "./Storage";
 import { RenderPanel } from "./RenderPanel";
 
 interface Props {
@@ -116,6 +117,7 @@ export function Panel({
       />
       <LimitSettingsView />
       <RenderPanel sessionId={sessionId} filename={filename} controller={controller} pose={pose} />
+      <Storage />
     </aside>
   );
 }

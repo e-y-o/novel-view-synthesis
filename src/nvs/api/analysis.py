@@ -28,7 +28,17 @@ FRIENDLY = {
 
 
 class AnalysisService:
-    def __init__(self, store: SessionStore, scheduler: Scheduler, hub: EventHub, cache_dir: Path):
+    def __init__(
+        self,
+        store: SessionStore,
+        scheduler: Scheduler,
+        hub: EventHub,
+        cache_dir: Path,
+        cache_max_bytes: int | None = None,
+    ):
+        self.cache_max_bytes = cache_max_bytes
+        self._recover_jobs: dict[str, JobHandle] = {}
+        self._recovered: dict[str, float] = {}
         self.store = store
         self.scheduler = scheduler
         self.hub = hub
@@ -68,6 +78,7 @@ class AnalysisService:
                 "out_dir": str(preview),
                 "filename": current.filename,
                 "cache_dir": str(self.cache_dir),
+                **({"cache_max_bytes": self.cache_max_bytes} if self.cache_max_bytes is not None else {}),
             },
             priority=Priority.ANALYZE,
             session=sid,
@@ -142,6 +153,8 @@ class AnalysisService:
             "filename": session.filename,
             "cache_dir": str(self.cache_dir),
         }
+        if self.cache_max_bytes is not None:
+            payload["cache_max_bytes"] = self.cache_max_bytes
         if override and "focal_35mm" in override:
             payload["override_35mm"] = float(override["focal_35mm"])
         elif override and "f_px" in override:
@@ -158,6 +171,57 @@ class AnalysisService:
         task = asyncio.get_running_loop().create_task(self._watch(sid, handle))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    RECOVERY_GRACE_S = 20.0  # a failure this soon after a recovery is real: never loop
+
+    def recover_depth(self, sid: str) -> str:
+        """The depth cache entry of ``sid`` is gone: recompute it from the original, once.
+
+        Returns ``"started"``, ``"pending"`` (a recovery is already running: concurrent callers coalesce),
+        ``"unavailable"`` (no original) or ``"failed_again"`` (a recovery just finished and the depth is
+        still missing). The session state does not change: the viewer keeps working and retries.
+        """
+        import time
+
+        job = self._recover_jobs.get(sid)
+        if job is not None and not job.done:
+            return "pending"
+        if time.monotonic() - self._recovered.get(sid, -1e9) < self.RECOVERY_GRACE_S:
+            return "failed_again"
+        original = self.store.original_path(sid)
+        session = self.store.get(sid)
+        if original is None or session is None:
+            return "unavailable"
+        payload = {
+            "path": str(original),
+            "out_dir": str(self.store.root / sid / "preview"),
+            "filename": session.filename,
+            "cache_dir": str(self.cache_dir),
+        }
+        if self.cache_max_bytes is not None:
+            payload["cache_max_bytes"] = self.cache_max_bytes
+        ov = session.intrinsics_override or {}
+        if "focal_35mm" in ov:
+            payload["override_35mm"] = float(ov["focal_35mm"])
+        elif "f_px" in ov:
+            payload["override_f_px"] = float(ov["f_px"])
+        handle = self.scheduler.submit(
+            "analyze",
+            payload,
+            priority=Priority.ANALYZE,
+            session=sid,
+            coalesce_key=f"recover:{sid}",
+        )
+        self._recover_jobs[sid] = handle
+
+        async def watch() -> None:
+            await handle.result()
+            self._recovered[sid] = time.monotonic()
+
+        task = asyncio.get_running_loop().create_task(watch())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return "started"
 
     def on_deleted(self, session_id: str) -> None:
         job = self._jobs.pop(session_id, None)
