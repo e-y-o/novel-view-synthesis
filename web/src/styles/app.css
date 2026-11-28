@@ -612,3 +612,25 @@ a.btn {
   border-radius: 6px;
   z-index: 5;
 }
+
+.hole-legend {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.hole-legend .swatch {
+  display: inline-block;
+  width: 1.1em;
+  height: 0.8em;
+  margin-right: 0.4em;
+  vertical-align: middle;
+  border: 1px solid var(--border);
+}
+.hole-legend .legend-invented .swatch {
+  background: repeating-linear-gradient(-45deg, #ee3838 0 2px, #fff 2px 5px);
+}
+.hole-legend .legend-outside .swatch {
+  background: repeating-linear-gradient(45deg, #3373f2 0 2px, #fff 2px 7px);
+}

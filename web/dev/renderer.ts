@@ -42,6 +42,7 @@ const urlOptions: Partial<DrawOptions> = {
   showSky: flag("sky", true),
   backgroundMode: params.get("layer") === "0" ? "color" : "layer",
   layerOnly: flag("layeronly", false),
+  showHoles: flag("holes", false),
 };
 if (params.get("bg") === "magenta") urlOptions.background = [1, 0, 1];
 if (params.get("bg") === "gray") urlOptions.background = [0.5, 0.5, 0.5];
@@ -371,6 +372,8 @@ function currentOptions(): DrawOptions {
     backgroundMode: "layer",
     layerFade: 0.1,
     layerOnly: false,
+    showHoles: false,
+    holesFlat: false,
     ...merged,
   };
 }
@@ -547,6 +550,8 @@ window.addEventListener("keydown", (e) => {
     setOptions({ backgroundMode: currentOptions().backgroundMode === "layer" ? "color" : "layer" });
   } else if (e.key === "o" || e.key === "O") {
     setOptions({ layerOnly: !currentOptions().layerOnly });
+  } else if (e.key === "h" || e.key === "H") {
+    setOptions({ showHoles: !currentOptions().showHoles });
   } else if (e.key === "p" || e.key === "P") {
     setOptions({ layerOnly: true });
   }

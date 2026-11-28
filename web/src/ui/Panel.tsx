@@ -6,6 +6,7 @@ import {
   limitSettings,
   updateLimitSettings,
 } from "../state/viewer";
+import { HOLE_LEGEND, showHoles, toggleHoles } from "../state/holes";
 import { CoverageMeter } from "./CoverageMeter";
 import { RenderPanel } from "./RenderPanel";
 
@@ -51,7 +52,28 @@ export function Panel({
           >
             Pick pivot
           </button>
+          <button
+            type="button"
+            class="btn"
+            disabled={disabled}
+            aria-pressed={showHoles.value}
+            onClick={toggleHoles}
+            title="Hatch what will have to be invented (H)"
+            data-testid="holes-toggle"
+          >
+            Show holes
+          </button>
         </div>
+        {showHoles.value && (
+          <ul class="hole-legend small" aria-label="Hole overlay legend" data-testid="holes-legend">
+            {HOLE_LEGEND.map((l) => (
+              <li key={l.id} class={`legend-${l.id}`}>
+                <span class="swatch" aria-hidden="true" />
+                {l.label} <span class="muted">({l.hatch})</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <label class="field">
           <span>Mesh quality</span>
           <select

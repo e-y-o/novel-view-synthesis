@@ -9,9 +9,31 @@ uniform int uPass;          // 0: opaque quads (alpha = 1); 1: feathered quads (
 in vec2 vUv;
 flat in float vAlpha;
 in float vFade;
+uniform bool uCover;        // coverage mode (hole overlay): write alpha / inside-frame flags instead of colour
+uniform vec2 uImg;
+uniform vec2 uPad;
+uniform vec2 uFrame;
 out vec4 outColor;
 
 void main() {
+  if (uCover) {
+    if (uPass == 2) {                                          // L1: is this the original frame or the pad?
+      vec2 px = vUv * uImg;
+      bool inside = all(greaterThanEqual(px, uPad)) && all(lessThan(px, uPad + uFrame));
+      outColor = vec4(0.0, inside ? 1.0 : 0.0, 0.0, 0.0);
+      return;
+    }
+    if (vAlpha <= 0.002) discard;
+    if (!uShowSky && texture(uSky, vUv).r > 0.5) discard;
+    if (uPass == 0) {
+      if (vAlpha < 0.998) discard;
+      outColor = vec4(1.0, 0.0, 0.0, 0.0);
+    } else {
+      if (vAlpha >= 0.998) discard;
+      outColor = vec4(vAlpha, 0.0, 0.0, 0.0);
+    }
+    return;
+  }
   if (uPass == 2) {                                            // background layer: always drawn, premultiplied
     vec3 c = texture(uColor, vUv).rgb;
     outColor = vec4(c * vFade, vFade);

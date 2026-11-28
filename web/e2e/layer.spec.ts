@@ -202,10 +202,14 @@ test("GPU time: the layer costs at most 1 ms more at 4K (2048x1536 photo)", asyn
     };
     const colour = await measure("color");
     const layer = await measure("layer");
+    nvs.renderer.setOptions({ showHoles: true });
+    const holes = await measure("layer");
+    nvs.renderer.setOptions({ showHoles: false });
     nvs.renderer.setFixedSize(null);
     return {
       colour,
       layer,
+      holes,
       software: nvs.renderer.capabilities.software,
       timer: nvs.renderer.capabilities.timerQuery,
       hasLayer: nvs.renderer.hasLayer,
@@ -216,4 +220,6 @@ test("GPU time: the layer costs at most 1 ms more at 4K (2048x1536 photo)", asyn
   test.skip(r.software || !r.timer || r.colour === null || r.layer === null, "no GPU timer");
   expect(r.hasLayer).toBe(true);
   expect((r.layer as number) - (r.colour as number)).toBeLessThanOrEqual(1);
+  // hole overlay: the ticket budget is 0.5 ms at 4K; the measured cost is in the annotation
+  expect((r.holes as number) - (r.layer as number)).toBeLessThanOrEqual(0.5);
 });

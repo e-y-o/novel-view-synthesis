@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   CameraController,
@@ -10,7 +10,8 @@ import { assetUrl, getSession } from "../api/sessions";
 import { backfillBackground } from "../state/background";
 import { PreviewRenderer, RendererUnsupportedError, fetchAssets } from "../gl";
 import { showError } from "../state/session";
-import { holdCompare, renderState, startRender } from "../state/render";
+import { holdCompare, renderState, showResult, startRender } from "../state/render";
+import { showHoles, toggleHoles } from "../state/holes";
 import { ViewerLogic } from "../state/viewer";
 import { GlNotice, clearGlNotice, showResetNotice, showSoftwareNotice } from "./GlNotice";
 
@@ -48,6 +49,7 @@ export function Viewport({ id, filename, meshCols }: Props) {
     let keyCleanup: (() => void) | null = null;
     let detach: (() => void) | null = null;
     let observer: ResizeObserver | null = null;
+    let stopHoles: (() => void) | null = null;
     setReady(false);
 
     (async () => {
@@ -102,7 +104,10 @@ export function Viewport({ id, filename, meshCols }: Props) {
         const c = controller;
         const onKeyDown = (e: KeyboardEvent): void => {
           if (e.ctrlKey || e.metaKey || e.altKey) return;
-          if (e.key === "Enter" && !e.repeat) {
+          if ((e.key === "h" || e.key === "H") && !e.repeat) {
+            e.preventDefault();
+            toggleHoles();
+          } else if (e.key === "Enter" && !e.repeat) {
             e.preventDefault();
             void startRender(id, c.camera, c.orbit, filenameOf());
           } else if (e.key === " " && renderState.value.outcome) {
@@ -125,6 +130,12 @@ export function Viewport({ id, filename, meshCols }: Props) {
           el.removeEventListener("blur", onBlur);
           holdCompare.value = false;
         };
+        // the hatch is hidden while a rendered result covers the viewport
+        stopHoles = effect(() => {
+          const resultShown =
+            Boolean(renderState.value.outcome) && (showResult.value || holdCompare.value);
+          r.setOptions({ showHoles: showHoles.value && !resultShown });
+        });
         observer = new ResizeObserver(() => {
           r.resize();
           sync();
@@ -169,6 +180,7 @@ export function Viewport({ id, filename, meshCols }: Props) {
 
     return () => {
       cancelled = true;
+      stopHoles?.();
       detach?.();
       keyCleanup?.();
       delete (window as unknown as { __nvs?: unknown }).__nvs;

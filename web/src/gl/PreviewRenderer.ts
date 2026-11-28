@@ -17,6 +17,9 @@ import { identityPose } from "../camera";
 import { clipScale, containFit, meshRows, type ContainFit } from "./layout";
 import { canvasToImage as toImage, imageToCanvas as toCanvas } from "./layout";
 import fragSrc from "./shaders/preview.frag.glsl?raw";
+import overlayFrag from "./shaders/overlay.frag.glsl?raw";
+import overlayErodeFrag from "./shaders/overlay.erode.frag.glsl?raw";
+import overlayVert from "./shaders/overlay.vert.glsl?raw";
 import vertSrc from "./shaders/preview.vert.glsl?raw";
 
 /** The part of the server's preview `meta.json` the renderer needs. */
@@ -102,6 +105,14 @@ export interface DrawOptions {
   layerFade: number;
   /** Draw only L1 (debug: peek behind). Ignored without a layer. */
   layerOnly: boolean;
+  /**
+   * Hatch what the generator will have to invent (red) and what lies outside the photo (blue). Costs two extra
+   * half-resolution passes only while on. Needs the background layer for the two classes; without it every
+   * hole counts as "invented".
+   */
+  showHoles: boolean;
+  /** Debug: draw the hole classes as flat red (invented) and blue (outside) instead of hatch, for mask tests. */
+  holesFlat: boolean;
 }
 
 export interface RendererStats {
@@ -144,10 +155,23 @@ const DEFAULTS: DrawOptions = {
   backgroundMode: "layer",
   layerFade: 0.1,
   layerOnly: false,
+  showHoles: false,
+  holesFlat: false,
 };
 const NEAR = 0.02;
 const FRAME_WINDOW = 120;
 const IDLE_GAP_MS = 500;
+
+interface OverlayResources {
+  erode: WebGLProgram;
+  show: WebGLProgram;
+  vao: WebGLVertexArrayObject;
+  tex: [WebGLTexture, WebGLTexture];
+  fbo: [WebGLFramebuffer, WebGLFramebuffer];
+  depth: WebGLRenderbuffer;
+  w: number;
+  h: number;
+}
 
 interface Resources {
   program: WebGLProgram;
@@ -186,6 +210,7 @@ const UNIFORMS = [
   "uPad",
   "uFrame",
   "uLayerFade",
+  "uCover",
 ] as const;
 
 function checkLayer(bg: BackgroundLayerAssets, W: number, H: number): void {
@@ -213,6 +238,7 @@ export class PreviewRenderer {
   private fit: ContainFit | null = null;
   private fixedSize: [number, number] | null = null;
   private layerReady = false;
+  private overlay: OverlayResources | null = null;
   private lost = false;
   private onContextEvent: ((state: "lost" | "restored") => void) | null = null;
   private caps: GlCapabilities | null = null;
@@ -231,6 +257,7 @@ export class PreviewRenderer {
     e.preventDefault();
     this.lost = true;
     this.res = null; // the GPU objects are gone with the context
+    this.overlay = null;
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     if (this.timer) this.timer.pending = null;
@@ -534,6 +561,7 @@ export class PreviewRenderer {
     }
     const layer =
       this.options.backgroundMode === "layer" && this.layerReady ? a.background : undefined;
+    const holes = this.options.showHoles && !this.options.layerOnly;
     if (layer) {
       this.drawLayer(res, a, layer, f, kx, ky);
       if (this.options.layerOnly) {
@@ -542,6 +570,220 @@ export class PreviewRenderer {
       }
       gl.clear(gl.DEPTH_BUFFER_BIT); // L0 sorts only against itself: equal depths cannot z-fight with L1
     }
+    this.setL0Uniforms(res, a, f, kx, ky, rows);
+    const count = this.meshCols * rows * 6;
+    gl.uniform1i(u.uPass ?? null, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, count); // opaque quads write depth
+    if (this.options.cutMode === "stretch" && this.options.feather) {
+      // Faded quads blend over what is behind them and must not hide it: no depth writes, drawn last.
+      gl.uniform1i(u.uPass ?? null, 1);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, count);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+    if (holes) this.drawHoleOverlay(res, a, f, kx, ky, rows, count);
+    this.endFrame(query, t0);
+  }
+
+  // ---------------------------------------------------------------------------------- hole overlay
+  private overlayResources(w: number, h: number): OverlayResources {
+    const gl = this.gl;
+    const cur = this.overlay;
+    if (cur && cur.w === w && cur.h === h) return cur;
+    if (cur) this.freeOverlay(cur);
+    const link = (vsSrc: string, fsSrc: string): WebGLProgram => {
+      const prog = gl.createProgram();
+      if (!prog) throw new RendererUnsupportedError("Could not create a WebGL program.");
+      const vs = this.compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = this.compile(gl.FRAGMENT_SHADER, fsSrc);
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(prog) ?? "";
+        gl.deleteProgram(prog);
+        throw new ShaderError(`overlay link failed: ${log}`);
+      }
+      return prog;
+    };
+    const make = (): [WebGLTexture, WebGLFramebuffer] => {
+      const tex = gl.createTexture();
+      const fbo = gl.createFramebuffer();
+      if (!tex || !fbo) throw new RendererUnsupportedError("Could not allocate overlay targets.");
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return [tex, fbo];
+    };
+    const [t0, f0] = make();
+    const [t1, f1] = make();
+    const depth = gl.createRenderbuffer();
+    const vao = gl.createVertexArray();
+    if (!depth || !vao) throw new RendererUnsupportedError("Could not allocate overlay targets.");
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t0, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f1);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t1, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const made: OverlayResources = {
+      erode: link(overlayVert, overlayErodeFrag),
+      show: link(overlayVert, overlayFrag),
+      vao,
+      tex: [t0, t1],
+      fbo: [f0, f1],
+      depth,
+      w,
+      h,
+    };
+    this.overlay = made;
+    return made;
+  }
+
+  private freeOverlay(o: OverlayResources): void {
+    const gl = this.gl;
+    gl.deleteProgram(o.erode);
+    gl.deleteProgram(o.show);
+    gl.deleteVertexArray(o.vao);
+    gl.deleteTexture(o.tex[0]);
+    gl.deleteTexture(o.tex[1]);
+    gl.deleteFramebuffer(o.fbo[0]);
+    gl.deleteFramebuffer(o.fbo[1]);
+    gl.deleteRenderbuffer(o.depth);
+    if (this.overlay === o) this.overlay = null;
+  }
+
+  /**
+   * Coverage of L0 and the inside-frame flag of L1 at half resolution, speck removal, then the hatch over the
+   * finished picture. Runs after the normal passes and restores the default framebuffer.
+   */
+  private drawHoleOverlay(
+    res: Resources,
+    a: SessionAssets,
+    f: number,
+    kx: number,
+    ky: number,
+    rows: number,
+    count: number,
+  ): void {
+    const gl = this.gl;
+    const u = res.uniforms;
+    const w = Math.max(1, this.canvas.width >> 1);
+    const h = Math.max(1, this.canvas.height >> 1);
+    const ov = this.overlayResources(w, h);
+    const layer = a.background && this.layerReady ? a.background : undefined;
+    // -- 1. coverage target: G = L1 inside the frame (colour mask G), R = L0 coverage (max blend, colour mask R)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ov.fbo[0]);
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(res.program);
+    gl.bindVertexArray(res.vao);
+    gl.uniform1i(u.uCover ?? null, 1);
+    gl.enable(gl.DEPTH_TEST);
+    if (layer) {
+      this.setLayerUniforms(res, a, layer, f, kx, ky);
+      gl.colorMask(false, true, false, false);
+      const cols = Math.ceil(layer.width / this.layerCell);
+      const lrows = Math.ceil(layer.height / this.layerCell);
+      gl.drawArrays(gl.TRIANGLES, 0, cols * lrows * 6);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    }
+    this.setL0Uniforms(res, a, f, kx, ky, rows);
+    gl.colorMask(true, false, false, false);
+    gl.uniform1i(u.uPass ?? null, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+    if (this.options.cutMode === "stretch" && this.options.feather) {
+      gl.uniform1i(u.uPass ?? null, 1);
+      gl.enable(gl.BLEND);
+      gl.blendEquation(gl.MAX);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, count);
+      gl.depthMask(true);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.disable(gl.BLEND);
+    }
+    gl.colorMask(true, true, true, true);
+    gl.uniform1i(u.uCover ?? null, 0);
+    // -- 2. speck removal into the second target
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ov.fbo[1]);
+    gl.useProgram(ov.erode);
+    gl.bindVertexArray(ov.vao);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, ov.tex[0]);
+    gl.uniform1i(gl.getUniformLocation(ov.erode, "uCoverage"), 5);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // -- 3. hatch over the canvas
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.useProgram(ov.show);
+    gl.bindTexture(gl.TEXTURE_2D, ov.tex[1]);
+    gl.uniform1i(gl.getUniformLocation(ov.show, "uCover"), 5);
+    gl.uniform2f(gl.getUniformLocation(ov.show, "uCoverSize"), w, h);
+    const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+    gl.uniform1f(gl.getUniformLocation(ov.show, "uDpr"), dpr);
+    gl.uniform1i(gl.getUniformLocation(ov.show, "uFlat"), this.options.holesFlat ? 1 : 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.bindVertexArray(res.vao);
+    gl.useProgram(res.program);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** L1: the padded background mesh, opaque-ish (premultiplied, faded at the outer edge of the pad), no cut. */
+  private drawLayer(
+    res: Resources,
+    a: SessionAssets,
+    layer: BackgroundLayerAssets,
+    f: number,
+    kx: number,
+    ky: number,
+  ): void {
+    const gl = this.gl;
+    const cols = Math.ceil(layer.width / this.layerCell);
+    const rows = Math.ceil(layer.height / this.layerCell);
+    this.setLayerUniforms(res, a, layer, f, kx, ky);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, cols * rows * 6);
+    gl.disable(gl.BLEND);
+  }
+
+  /** Uniforms and textures for the photo mesh L0 (units 0 to 2). */
+  private setL0Uniforms(
+    res: Resources,
+    a: SessionAssets,
+    f: number,
+    kx: number,
+    ky: number,
+    rows: number,
+  ): void {
+    const gl = this.gl;
+    const u = res.uniforms;
+    const { preview_width: W, preview_height: H } = a.meta;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, res.depth);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, res.color);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, res.sky);
     gl.uniform1i(u.uDepth ?? null, 0);
     gl.uniform1i(u.uColor ?? null, 1);
     gl.uniform1i(u.uSky ?? null, 2);
@@ -568,25 +810,10 @@ export class PreviewRenderer {
     gl.uniform1f(u.uNear ?? null, NEAR);
     gl.uniform1f(u.uFar ?? null, Math.max(a.meta.depth.max * 4, 50));
     gl.uniform1i(u.uShowSky ?? null, this.options.showSky ? 1 : 0);
-
-    const count = this.meshCols * rows * 6;
-    gl.uniform1i(u.uPass ?? null, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, count); // opaque quads write depth
-    if (this.options.cutMode === "stretch" && this.options.feather) {
-      // Faded quads blend over what is behind them and must not hide it: no depth writes, drawn last.
-      gl.uniform1i(u.uPass ?? null, 1);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.drawArrays(gl.TRIANGLES, 0, count);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-    }
-    this.endFrame(query, t0);
   }
 
-  /** L1: the padded background mesh, opaque-ish (premultiplied, faded at the outer edge of the pad), no cut. */
-  private drawLayer(
+  /** Uniforms and textures for the background layer L1 (units 3 and 4), mode 2. */
+  private setLayerUniforms(
     res: Resources,
     a: SessionAssets,
     layer: BackgroundLayerAssets,
@@ -622,10 +849,6 @@ export class PreviewRenderer {
     gl.uniform1f(u.uNear ?? null, NEAR);
     gl.uniform1f(u.uFar ?? null, Math.max(a.meta.depth.max * 8, 100));
     gl.uniform1i(u.uPass ?? null, 2);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.drawArrays(gl.TRIANGLES, 0, cols * rows * 6);
-    gl.disable(gl.BLEND);
   }
 
   private endFrame(query: WebGLQuery | null, t0: number): void {
@@ -739,6 +962,7 @@ export class PreviewRenderer {
       gl.deleteTexture(res.sky);
       gl.deleteTexture(res.bgDepth);
       gl.deleteTexture(res.bgColor);
+      if (this.overlay) this.freeOverlay(this.overlay);
       gl.deleteVertexArray(res.vao);
       gl.deleteProgram(res.program);
       if (this.timer?.pending) gl.deleteQuery(this.timer.pending);
