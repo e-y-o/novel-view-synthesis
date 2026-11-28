@@ -297,6 +297,9 @@ def bench_interaction(client: httpx.Client, server: Server, seconds: float = 10.
     return out
 
 
+HOLE = "background"  # --hole: what the render benchmark and the soak ask for
+
+
 def bench_render(client: httpx.Client, runs: int, extra: dict[str, bytes]) -> dict:
     out: dict = {}
     for label in list(SIZES) + list(extra):
@@ -306,9 +309,7 @@ def bench_render(client: httpx.Client, runs: int, extra: dict[str, bytes]) -> di
         rts, stages = [], []
         first = None
         for i in range(runs + 1):
-            body = pose_body(
-                3.0 + 0.5 * i, pivot, size="source", hole="alpha", fill_specks=True, format="png"
-            )
+            body = pose_body(3.0 + 0.5 * i, pivot, size="source", hole=HOLE, fill_specks=True, format="png")
             t = time.perf_counter()
             r = client.post(f"/api/sessions/{sid}/render", json=body).json()
             rt = time.perf_counter() - t
@@ -332,7 +333,7 @@ def bench_soak(client: httpx.Client, server: Server, uploads: int, renders: int)
     sid, _, _ = upload_until_ready(client, make_photo(1600, 1250, seed=9000), "warm.jpg")
     pivot = client.get(f"/api/sessions/{sid}").json()["meta"]["pivot_z"]
     client.post(
-        f"/api/sessions/{sid}/render", json=pose_body(2.0, pivot, size="source", hole="alpha", format="png")
+        f"/api/sessions/{sid}/render", json=pose_body(2.0, pivot, size="source", hole=HOLE, format="png")
     )
     vram0, _ = gpu_sample()
     children0 = spawn_children()
@@ -347,7 +348,7 @@ def bench_soak(client: httpx.Client, server: Server, uploads: int, renders: int)
         r = client.post(
             f"/api/sessions/{sid}/render",
             json=pose_body(
-                1.0 + i * 0.013, pivot, size="source", hole="alpha", format="png"
+                1.0 + i * 0.013, pivot, size="source", hole=HOLE, format="png"
             ),  # every pose distinct
         )
         r.raise_for_status()
@@ -386,12 +387,15 @@ def bench_soak(client: httpx.Client, server: Server, uploads: int, renders: int)
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--runs", type=int, default=5)
+    p.add_argument("--hole", default="background", choices=["alpha", "magenta", "black", "background"])
     p.add_argument("--soak-uploads", type=int, default=30)
     p.add_argument("--soak-renders", type=int, default=200)
     p.add_argument("--skip-soak", action="store_true")
     p.add_argument("--soak-only", action="store_true", help="run only the soak")
     p.add_argument("--out", type=Path, default=ROOT / "data" / "bench")
     args = p.parse_args(argv)
+    global HOLE
+    HOLE = args.hole
 
     extra: dict[str, bytes] = {}
     sample = ROOT / "data" / "samples" / "architecture_01.HEIC"

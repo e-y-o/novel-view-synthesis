@@ -99,6 +99,27 @@ the quality may drop; above 25 % large areas would be invented. "Limit moves" ma
 leave more than the chosen share of holes and ease back when you let go (the area outside the photo is not counted
 unless you ask).
 
+**Background layer and holes.** Behind every depth edge the app builds a soft, blurred "stand-in" for what lies
+behind (a classical layer, no generative model): the preview shows it instead of an empty backdrop when you orbit, and
+the full-resolution render fills holes with it by default ("Background (classical fill)"; "Transparent", "Magenta"
+and "Black" still mark them). "Show holes" (`H`) hatches what a generator would have to invent (red) and what lies
+outside the photo (blue); the 15 % border around the photo is filled with a soft continuation. Photos analysed by
+an older version build the layer on first open. The fill is smooth by design: fences, foliage and reflections look
+blurry behind the move, not sharp.
+
+**View sliders.** "Zoom" (0.5x to 2x, a virtual field of view; below 1 shows area outside the photo, above 1 loses
+resolution) and "Depth strength" (0 flat, 1 as measured, 2 exaggerated). Both are part of the preview, the coverage
+meter, the limit and the render, and are added to the download name (`-z1.25`, `-d0.5`) when not at their defaults.
+
+**Focal length.** The chip in the top bar ("Focal length") lets you set the 35 mm equivalent when the photo has none
+or it is wrong; the photo is analysed again (about 2 s, instant if that value was used before) and the view restarts.
+
+**Storage.** Depth is cached on disk. `uv run nvs serve --cache-max-gb 2` caps the cache (default 5 GB; oldest
+entries go first, and a photo whose depth was evicted recomputes it from its original automatically). The panel's
+"Storage" section shows the size and has "Clear cache"; `GET /api/status` reports `cache: {bytes, entries,
+max_bytes}`. `uv run nvs gc --older-than 30d` lists sessions not used for 30 days (add `--yes` to delete them);
+`uv run nvs backfill-background --all` builds the layer for old sessions in one go.
+
 **For contributors.** Node 20+ is needed to build the browser app in `web/` (TypeScript, Vite, Preact, raw WebGL2):
 
 ```powershell
@@ -135,8 +156,8 @@ model. `dist`, `fixtures`, `e2e-results` and `node_modules` are not tracked.
 
 ## Known limits
 
-- Holes are only **marked**, in the web app as in the CLI. Filling them (background fill, generative infill) is
-  planned. The 3D preview shows them as the background colour.
+- Holes are filled with a classical soft stand-in (web app) or only marked (CLI); generative infill is planned.
+  Beyond the 15 % border around the photo the preview shows the plain backdrop.
 - The browser preview is a depth mesh: thin structures (wires, fences) and depth edges can tear or smear a little
   more than in the full-resolution render. Only Chromium has been tested; Firefox and Safari are untested.
 - Large moves create large holes; the quality of anything painted into them degrades quickly above ~25 % of
@@ -154,6 +175,11 @@ model. `dist`, `fixtures`, `e2e-results` and `node_modules` are not tracked.
   very first run while the weights download). You can add a photo meanwhile; it waits for the model.
 - *"3D preview not available"* or a slow, jerky preview: the browser has WebGL 2 turned off or uses software
   rendering. Enable hardware acceleration in the browser settings and update the graphics driver; try Chrome or Edge.
+- *"Your browser is rendering with the CPU"* banner: hardware acceleration is off; enable it in the browser settings.
+  "Display was reset" means the graphics driver reset the page; the view comes back by itself.
+- *"Background not ready"* when rendering: the soft background of an older photo is still being built; retry in a
+  few seconds (or `nvs backfill-background --all`).
+- *"Recomputing depth…"*: the cached depth of that photo was evicted; it is recomputed from the original.
 - *"Not enough GPU memory"* in the page: close other GPU applications and retry (the model needs about 10.5 GiB at
   its peak).
 - *A firewall prompt*: none should appear; the server only listens on 127.0.0.1. Do not expose it (`--host` with a
