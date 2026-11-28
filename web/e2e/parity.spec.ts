@@ -137,8 +137,10 @@ for (const scene of [
             })
           ).json();
           const bitmap = await createImageBitmap(await (await fetch(res.url)).blob());
-          const oc = new OffscreenCanvas(W, H);
-          const ctx = oc.getContext("2d") as OffscreenCanvasRenderingContext2D;
+          const oc = document.createElement("canvas"); // OffscreenCanvas is missing in WebKit
+          oc.width = W;
+          oc.height = H;
+          const ctx = oc.getContext("2d") as CanvasRenderingContext2D;
           ctx.drawImage(bitmap, 0, 0);
           const server = ctx.getImageData(0, 0, W, H).data;
 

@@ -65,7 +65,12 @@ test.describe("view sliders", () => {
 
   test("accessibility: no serious or critical violations with the controls visible", async ({
     page,
+    browserName,
   }) => {
+    test.skip(
+      browserName === "firefox",
+      "axe crashes the Firefox content process on a WebGL page (also on the M2 viewer); covered on Chromium and WebKit",
+    );
     await openApp(page);
     await uploadAndWaitReady(page, await makeJpeg(page, { seed: 93 }), "axe.jpg");
     await page.getByTestId("zoom-slider").fill("30");

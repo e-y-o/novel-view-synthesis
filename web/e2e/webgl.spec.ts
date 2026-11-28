@@ -10,6 +10,10 @@ test("context loss and restore: picture and pose come back", async ({ page }) =>
       .__nvs;
     nvs.controller.setOrbit({ yawDeg: 6, pitchDeg: 2, dolly: 0, pan: [0, 0], pivotZ: 3 });
   });
+  // the controller hands the camera to the renderer on the next frame: let that happen before the first picture
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null)))),
+  );
   const before = await page.evaluate(() => {
     const nvs = (window as unknown as { __nvs: { controller: { orbit: unknown } } }).__nvs;
     return JSON.stringify(nvs.controller.orbit);

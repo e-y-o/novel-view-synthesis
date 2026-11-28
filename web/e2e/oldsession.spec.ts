@@ -32,7 +32,12 @@ test("old session: flat backdrop first, backfill, then the layer appears by itse
 
 test("accessibility with the hole overlay on, sliders visible and the focal popover open", async ({
   page,
+  browserName,
 }) => {
+  test.skip(
+    browserName === "firefox",
+    "axe crashes the Firefox content process on a WebGL page (also on the M2 viewer); covered on Chromium and WebKit",
+  );
   await openApp(page);
   await uploadAndWaitReady(page, await makeJpeg(page, { seed: 122 }), "a11y.jpg");
   await page.getByTestId("holes-toggle").click();

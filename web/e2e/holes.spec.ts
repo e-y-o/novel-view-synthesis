@@ -108,8 +108,10 @@ test.describe("hole overlay", () => {
             })
           ).json();
           const bitmap = await createImageBitmap(await (await fetch(res.url)).blob());
-          const oc = new OffscreenCanvas(W, H);
-          const ctx = oc.getContext("2d") as OffscreenCanvasRenderingContext2D;
+          const oc = document.createElement("canvas"); // OffscreenCanvas is missing in WebKit
+          oc.width = W;
+          oc.height = H;
+          const ctx = oc.getContext("2d") as CanvasRenderingContext2D;
           ctx.drawImage(bitmap, 0, 0);
           const server = ctx.getImageData(0, 0, W, H).data;
           let inter = 0;
@@ -160,7 +162,7 @@ test.describe("hole overlay", () => {
     await openApp(page);
     await uploadAndWaitReady(page, await makeJpeg(page, { seed: 83 }), "toggle.jpg");
     const read = (): Promise<string> =>
-      page.evaluate(() => {
+      page.evaluate(async () => {
         const nvs = (
           window as unknown as {
             __nvs: {
@@ -182,6 +184,8 @@ test.describe("hole overlay", () => {
           pan: [0, 0],
           pivotZ: nvs.controller.orbit.pivotZ,
         });
+        // the camera reaches the renderer on the next frame: wait for it before drawing
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
         nvs.renderer.render();
         const gl = nvs.canvas.getContext("webgl2") as WebGL2RenderingContext;
         const px = new Uint8Array(640 * 480 * 4);

@@ -3,7 +3,14 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { makeJpeg, openApp, uploadAndWaitReady } from "./helpers";
 
-test("change the focal length, see the chip update, reset, keyboard only", async ({ page }) => {
+test("change the focal length, see the chip update, reset, keyboard only", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName === "firefox",
+    "axe crashes the Firefox content process on a WebGL page (also on the M2 viewer); covered on Chromium and WebKit",
+  );
   await openApp(page);
   await uploadAndWaitReady(page, await makeJpeg(page, { seed: 111 }), "focal.jpg");
   const chip = page.getByTestId("exif-chip");
