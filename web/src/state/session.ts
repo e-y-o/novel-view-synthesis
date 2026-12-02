@@ -4,6 +4,7 @@
  */
 import { batch, signal } from "@preact/signals";
 import { ApiError } from "../api/client";
+import { handleInfillEvent } from "./infill";
 import { connectEvents, type EventsConnection, type ServerEvent } from "../api/events";
 import {
   putIntrinsics,
@@ -63,6 +64,8 @@ const IDLE: View = {
 
 export const view = signal<View>({ ...IDLE });
 export const worker = signal<WorkerState>({ state: "unknown", detail: "" });
+/** Infill worker state from the `status` events: `off` also means "idle, the model was unloaded". */
+export const infillWorker = signal<"off" | "starting" | "ready" | "busy" | "unknown">("unknown");
 export const recent = signal<SessionSummary[]>([]);
 export const appError = signal<AppError | null>(null);
 /** Polite screen-reader announcements (progress phases, errors). */
@@ -138,10 +141,14 @@ export function startGlobalEvents(): () => void {
   globalEvents?.close();
   globalEvents = connectEvents("/api/events", {
     onEvent: (e) => {
-      if (e.type === "status") worker.value = { state: e.worker, detail: e.detail };
+      if (e.type === "status") {
+        worker.value = { state: e.worker, detail: e.detail };
+        infillWorker.value = e.infill ?? "unknown";
+      }
     },
     onClose: () => {
       worker.value = { state: "unknown", detail: "" };
+      infillWorker.value = "unknown";
     },
   });
   return () => {
@@ -159,16 +166,21 @@ function closeSessionEvents(): void {
 export function handleSessionEvent(e: ServerEvent, id: string): void {
   if (e.type === "status") {
     worker.value = { state: e.worker, detail: e.detail };
+    infillWorker.value = e.infill ?? "unknown";
     return;
   }
   if (view.value.id !== id) return;
+  if (e.type.startsWith("infill.") || (e.type === "error" && e.job)) {
+    handleInfillEvent(e, id);
+    return;
+  }
   if (e.type === "analyze.progress") {
     const phase = PHASES.some((p) => p.id === e.phase) ? (e.phase as Phase) : view.value.phase;
     const changed = phase !== view.value.phase;
     patchView({ state: "analyzing", phase, pct: e.pct });
     if (changed) announcement.value = PHASES.find((p) => p.id === phase)?.label ?? "";
   } else if (e.type === "ready") {
-    void finishAnalysis(id);
+    if (view.value.state !== "ready") void finishAnalysis(id); // a replay after a reload changes nothing
   } else if (e.type === "error") {
     showError(e.code, 0, e.message, id);
     patchView({ state: "idle" });
@@ -272,7 +284,10 @@ export async function openSession(id: string): Promise<void> {
       state: detail.state === "ready" ? "ready" : "analyzing",
     });
     if (location.hash !== sessionHash(id)) history.replaceState(null, "", sessionHash(id));
-    if (detail.state === "ready") return;
+    if (detail.state === "ready") {
+      watchSession(id); // a running generation is re-attached from the replayed infill event
+      return;
+    }
     if (detail.state === "error" && detail.error) {
       showError(detail.error.code, 0, detail.error.message, id);
       setView({ ...IDLE });

@@ -30,6 +30,7 @@ import {
 } from "../api/coverage";
 import type { PoseJson } from "../camera";
 import { viewParams } from "./viewParams";
+import { generating } from "./infill";
 
 /** Hole fraction up to which the result is "calm"; also the default limit. Shared with the meter. */
 export const CALM_MAX = 0.12;
@@ -136,6 +137,7 @@ export class ViewerLogic {
 
   /** Every pose change: at most one coverage request in flight, newest pose wins. */
   onChange(orbit: OrbitParams, camera: CameraSpec): void {
+    if (generating.value) return; // locked: nothing else is sent while a generation runs
     this.loop.update(poseToJson(camera, orbit, viewParams.value));
   }
 
@@ -196,7 +198,7 @@ export class ViewerLogic {
    * (300 ms), the limit probes, which are four server calls.
    */
   viewChanged(): void {
-    if (this.disposed) return;
+    if (this.disposed || generating.value) return;
     this.onChange(this.controller.orbit, this.controller.camera);
     if (this.viewTimer) clearTimeout(this.viewTimer);
     this.viewTimer = setTimeout(() => void this.applySettings(), 300);
@@ -210,7 +212,7 @@ export class ViewerLogic {
 
   /** Interaction settled: ask for the exact limit and animate back inside it if the view went too far. */
   async onCommit(orbit: OrbitParams): Promise<void> {
-    if (this.disposed || !limitSettings.value.enabled) return;
+    if (this.disposed || !limitSettings.value.enabled || generating.value) return;
     this.commitAbort?.abort();
     const abort = new AbortController();
     this.commitAbort = abort;

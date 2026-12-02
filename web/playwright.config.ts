@@ -57,6 +57,7 @@ export default defineConfig({
     command: `uv run nvs serve ${REAL ? "--accept-license" : "--stub"} --dev --port ${PORT} --data-dir "${dataDir}"`,
     // the real model needs up to a minute to load; the health endpoint answers earlier, the tests wait for the dot
     cwd: REPO,
+    env: { ...(process.env as Record<string, string>), NVS_INFILL_STUB_DELAY: "0.06" }, // visible progress for the stub
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,
     timeout: REAL ? 120_000 : 60_000,

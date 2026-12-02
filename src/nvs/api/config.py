@@ -71,6 +71,8 @@ class ServerConfig:
             updates["data_dir"] = Path(env["NVS_DATA_DIR"])
         if "NVS_MAX_UPLOAD_MB" in env:
             updates["max_upload_mb"] = int(env["NVS_MAX_UPLOAD_MB"])
+        if "NVS_INFILL_STUB_DELAY" in env:  # stub infill backend: seconds per step (browser tests, demos)
+            updates["infill_stub_delay_s"] = float(env["NVS_INFILL_STUB_DELAY"])
         for name, key in [
             ("NVS_STUB", "stub"),
             ("NVS_PRELOAD_DEPTH", "preload_depth"),

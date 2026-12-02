@@ -13,6 +13,8 @@ import { CoverageMeter } from "./CoverageMeter";
 import { ViewControls } from "./ViewControls";
 import { Storage } from "./Storage";
 import { RenderPanel } from "./RenderPanel";
+import { GeneratePanel } from "./GeneratePanel";
+import { generating } from "../state/infill";
 
 interface Props {
   sessionId: string | null;
@@ -24,6 +26,8 @@ interface Props {
   onQuality: (q: 1 | 2) => void;
   /** 35 mm equivalent focal length from the EXIF chip, for the zoom slider text. */
   f35?: number | null;
+  /** The session has its background layer. */
+  backgroundReady?: boolean;
 }
 
 const fmt = (v: number, unit: string): string =>
@@ -39,8 +43,9 @@ export function Panel({
   quality,
   onQuality,
   f35,
+  backgroundReady = true,
 }: Props) {
-  const disabled = controller === null;
+  const disabled = controller === null || generating.value; // generating: the camera is locked
   return (
     <aside class="panel" aria-label="Controls">
       <section>
@@ -117,6 +122,13 @@ export function Panel({
       />
       <LimitSettingsView />
       <RenderPanel sessionId={sessionId} filename={filename} controller={controller} pose={pose} />
+      <GeneratePanel
+        sessionId={sessionId}
+        filename={filename}
+        controller={controller}
+        pose={pose}
+        backgroundReady={backgroundReady}
+      />
       <Storage />
     </aside>
   );
@@ -134,6 +146,7 @@ function LimitSettingsView() {
         <input
           type="checkbox"
           checked={s.enabled}
+          disabled={generating.value}
           onChange={(e) => updateLimitSettings({ enabled: e.currentTarget.checked })}
         />
         <span>Limit moves</span>
@@ -146,7 +159,7 @@ function LimitSettingsView() {
           max={MAX_LIMIT * 100}
           step={1}
           value={Math.round(s.maxFraction * 100)}
-          disabled={!s.enabled}
+          disabled={!s.enabled || generating.value}
           aria-label="Largest share of holes allowed"
           aria-valuetext={`${Math.round(s.maxFraction * 100)} percent`}
           onInput={(e) => updateLimitSettings({ maxFraction: Number(e.currentTarget.value) / 100 })}
@@ -160,7 +173,7 @@ function LimitSettingsView() {
         <input
           type="checkbox"
           checked={s.countOutOfFrame}
-          disabled={!s.enabled}
+          disabled={!s.enabled || generating.value}
           onChange={(e) => updateLimitSettings({ countOutOfFrame: e.currentTarget.checked })}
         />
         <span>Count area outside the photo</span>

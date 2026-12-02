@@ -11,6 +11,8 @@ import { backfillBackground } from "../state/background";
 import { PreviewRenderer, RendererUnsupportedError, fetchAssets } from "../gl";
 import { showError } from "../state/session";
 import { holdCompare, renderState, showResult, startRender } from "../state/render";
+import { generating, outcome as genOutcome, startGenerate } from "../state/infill";
+import { orbitKeyOf } from "./GeneratePanel";
 import { showHoles, toggleHoles } from "../state/holes";
 import { ViewerLogic } from "../state/viewer";
 import { viewParams } from "../state/viewParams";
@@ -56,6 +58,7 @@ export function Viewport({ id, filename, meshCols }: Props) {
     let observer: ResizeObserver | null = null;
     let stopHoles: (() => void) | null = null;
     let stopView: (() => void) | null = null;
+    let stopLock: (() => void) | null = null;
     setReady(false);
 
     (async () => {
@@ -119,13 +122,17 @@ export function Viewport({ id, filename, meshCols }: Props) {
         const c = controller;
         const onKeyDown = (e: KeyboardEvent): void => {
           if (e.ctrlKey || e.metaKey || e.altKey) return;
+          if (generating.value) return; // locked while generating (Esc is handled by the panel)
           if ((e.key === "h" || e.key === "H") && !e.repeat) {
             e.preventDefault();
             toggleHoles();
+          } else if ((e.key === "g" || e.key === "G") && !e.repeat) {
+            e.preventDefault();
+            void startGenerate(id, c.camera, c.orbit, filenameOf(), orbitKeyOf(c.orbit));
           } else if (e.key === "Enter" && !e.repeat) {
             e.preventDefault();
             void startRender(id, c.camera, c.orbit, filenameOf());
-          } else if (e.key === " " && renderState.value.outcome) {
+          } else if (e.key === " " && (renderState.value.outcome || genOutcome.value)) {
             e.preventDefault();
             holdCompare.value = true;
           }
@@ -153,6 +160,12 @@ export function Viewport({ id, filename, meshCols }: Props) {
           el.removeEventListener("blur", onBlur);
           holdCompare.value = false;
         };
+        // the camera is locked while a generation runs: no pointer, no keys, no focus
+        stopLock = effect(() => {
+          const locked = generating.value;
+          el.inert = locked;
+          if (locked && document.activeElement === el) el.blur();
+        });
         // the hatch is hidden while a rendered result covers the viewport
         stopHoles = effect(() => {
           const resultShown =
@@ -219,6 +232,7 @@ export function Viewport({ id, filename, meshCols }: Props) {
       cancelled = true;
       stopHoles?.();
       stopView?.();
+      stopLock?.();
       detach?.();
       keyCleanup?.();
       delete (window as unknown as { __nvs?: unknown }).__nvs;

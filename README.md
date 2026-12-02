@@ -123,6 +123,8 @@ past photos.
 | Reset view | double-click, "Reset view" | `0` or Home |
 | Pick the orbit pivot | alt + double-click, "Pick pivot" | `p`, then click |
 | Render full resolution | "Render full resolution" | Enter |
+| Generate (fill the missing areas) | "Generate" | `G` |
+| Cancel a running generation | "Cancel" | Esc |
 | Compare with the result | Preview / Result buttons | hold Space |
 | Show the holes overlay | "Show holes" | `H` |
 | Zoom (field of view) and depth strength | sliders; double-click resets | Home resets the focused slider |
