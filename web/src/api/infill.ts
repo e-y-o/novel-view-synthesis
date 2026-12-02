@@ -24,6 +24,8 @@ export interface InfillOptions {
   seed: number | null;
   steps: number;
   cropMax: CropMax;
+  /** Show the crop forming while it is generated. */
+  preview: boolean;
 }
 
 export const defaultInfillOptions = (): InfillOptions => ({
@@ -31,6 +33,7 @@ export const defaultInfillOptions = (): InfillOptions => ({
   seed: null,
   steps: 20,
   cropMax: 1024,
+  preview: true,
 });
 
 export interface InfillBody {
@@ -44,6 +47,7 @@ export interface InfillBody {
     seed?: number;
     steps: number;
     crop_max: CropMax;
+    preview: boolean;
   };
 }
 
@@ -92,6 +96,7 @@ export function buildInfillBody(
       ...(o.seed !== null ? { seed: o.seed } : {}),
       steps: o.steps,
       crop_max: o.cropMax,
+      preview: o.preview,
     },
   };
 }

@@ -806,3 +806,36 @@ a.btn {
 .viewport-canvas[inert] {
   cursor: progress;
 }
+
+/* ---- live preview while generating (M4/T10) */
+.result-overlay.live {
+  container-type: size;
+}
+.live-stage {
+  position: relative;
+}
+.live-stage .live-base {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.live-stage .live-preview {
+  position: absolute;
+  object-fit: fill;
+  image-rendering: auto;
+  animation: live-fade 150ms ease-out;
+}
+@keyframes live-fade {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-stage .live-preview {
+    animation: none;
+  }
+}

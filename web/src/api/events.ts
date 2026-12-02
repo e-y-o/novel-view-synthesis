@@ -26,6 +26,10 @@ export type ServerEvent =
       eta_s?: number;
       est_s?: number;
       warnings?: string[];
+      /** Plan stage: the output size and the stand-in image (available from here on). */
+      size?: [number, number];
+      fill_url?: string;
+      /** Latent preview of the crop being generated: `box` is `[x, y, w, h]` in output pixels. */
       preview?: { box: [number, number, number, number]; jpeg_b64: string };
     }
   | {

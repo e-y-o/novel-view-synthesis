@@ -33,7 +33,7 @@ async function moveCamera(page: Page): Promise<void> {
 }
 
 test.describe("generate", () => {
-  test("estimate, progress stages, streaming-free result, compare toggle, download, no other requests", async ({
+  test("estimate, progress stages, result, compare toggle, download, no other requests", async ({
     page,
   }) => {
     await setup(page, 101);
@@ -90,6 +90,41 @@ test.describe("generate", () => {
     expect(await page.getByTestId("gen-download").getAttribute("download")).toMatch(/-gen\.png$/);
     await expect(page.getByTestId("gen-info")).toContainText("seed");
     await expect(page.locator(".viewport-canvas")).not.toHaveAttribute("inert", "");
+  });
+
+  test("live preview: the stand-in is the base and the crop forms at its box; the toggle turns it off", async ({
+    page,
+  }) => {
+    await setup(page, 106);
+    await page.getByTestId("generate").click();
+    await expect(page.getByTestId("gen-live")).toBeVisible({ timeout: 15_000 });
+    const preview = page.getByTestId("gen-preview");
+    await expect(preview).toBeVisible({ timeout: 15_000 });
+    const first = await preview.getAttribute("src");
+    expect(first).toMatch(/^data:image\/jpeg;base64,/);
+    const style = await preview.evaluate((el) => {
+      const s = (el as HTMLElement).style;
+      return [s.left, s.top, s.width, s.height].map((v) => parseFloat(v));
+    });
+    expect(style.every((v) => Number.isFinite(v) && v >= 0 && v <= 100)).toBe(true);
+    // the preview changes as the steps go on, and sits on top of the stand-in image
+    await expect
+      .poll(async () => await preview.getAttribute("src"), { timeout: 15_000 })
+      .not.toBe(first);
+    const base = await page.locator(".live-base").boundingBox();
+    const box = await preview.boundingBox();
+    expect(base && box && box.x >= base.x - 1 && box.y >= base.y - 1).toBe(true);
+    await expect(page.getByTestId("gen-result")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("gen-live")).toHaveCount(0);
+
+    // switched off: the stand-in is shown, no preview
+    await page.getByText("Advanced").click();
+    await page.getByTestId("live-preview").uncheck();
+    await page.getByTestId("seed").fill("777");
+    await page.getByTestId("generate").click();
+    await expect(page.getByTestId("gen-live")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("gen-result")).toBeVisible({ timeout: 30_000 });
+    expect(await page.getByTestId("gen-preview").count()).toBe(0);
   });
 
   test("cancel with the button and with Esc returns control within a second", async ({ page }) => {

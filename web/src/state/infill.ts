@@ -46,6 +46,18 @@ export interface GenState {
   progress: Progress;
   warnings: string[];
   error: (ErrorInfo & { code: string }) | null;
+  /** The stand-in image and the output size, known once the compose stage is done. */
+  standinUrl: string | null;
+  size: [number, number] | null;
+  /** The latest latent preview and where it goes (output pixels). */
+  preview: LivePreview | null;
+}
+
+export interface LivePreview {
+  box: [number, number, number, number];
+  src: string;
+  /** Increments with every accepted preview (the key of the cross-fade). */
+  n: number;
 }
 
 export interface GenOutcome {
@@ -83,6 +95,9 @@ const IDLE: GenState = {
   progress: NO_PROGRESS,
   warnings: [],
   error: null,
+  standinUrl: null,
+  size: null,
+  preview: null,
 };
 
 export const infillOptions = signal<InfillOptions>(defaultInfillOptions());
@@ -113,6 +128,36 @@ let ticker: ReturnType<typeof setInterval> | null = null;
 let wasCached = false;
 
 // ------------------------------------------------------------------------------------------- helpers
+const reducedMotion = (): boolean =>
+  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+let lastPreviewAt = 0;
+/** Minimum time between two painted previews under reduced motion: it is information, not decoration, so it stays, once a second. */
+export const REDUCED_MOTION_PREVIEW_MS = 1000;
+
+/** Turn a preview from an event into the one to paint (or keep the old one: reduced motion throttles to 1 per second). */
+export function acceptPreview(
+  p: { box: [number, number, number, number]; jpeg_b64: string } | undefined,
+  prev: LivePreview | null,
+  now: number = performance.now(),
+  reduced: boolean = reducedMotion(),
+): LivePreview | null {
+  if (!p) return prev;
+  if (reduced && prev && now - lastPreviewAt < REDUCED_MOTION_PREVIEW_MS) return prev;
+  lastPreviewAt = now;
+  return { box: p.box, src: `data:image/jpeg;base64,${p.jpeg_b64}`, n: (prev?.n ?? 0) + 1 };
+}
+
+/** CSS percentages that place a preview box over an image of the output size (independent of the displayed size). */
+export function previewStyle(
+  box: [number, number, number, number],
+  size: [number, number],
+): { left: string; top: string; width: string; height: string } {
+  const [x, y, w, h] = box;
+  const [W, H] = size;
+  const pc = (v: number, of: number): string => `${(100 * v) / of}%`;
+  return { left: pc(x, W), top: pc(y, H), width: pc(w, W), height: pc(h, H) };
+}
+
 /** Exponential smoothing of the ETA so the label does not jump (alpha 0.3; the first value is taken as is). */
 export function smoothEta(prev: number | null, next: number, alpha = 0.3): number {
   return prev === null ? next : prev + alpha * (next - prev);
@@ -181,9 +226,13 @@ export function handleInfillEvent(e: ServerEvent, id: string): void {
     const p = gen.value.progress;
     const eta = typeof e.eta_s === "number" ? smoothEta(p.etaS, e.eta_s) : p.etaS;
     const warnings = e.warnings ?? gen.value.warnings;
+    const preview = acceptPreview(e.preview, gen.value.preview);
     gen.value = {
       ...gen.value,
       warnings,
+      standinUrl: e.fill_url ?? gen.value.standinUrl,
+      size: e.size ?? gen.value.size,
+      preview,
       progress: {
         stage: e.stage,
         crop: e.crop ?? p.crop,
@@ -249,7 +298,7 @@ function finish(r: JobResult, job: string): void {
     filename: p?.filename ?? "image",
     tookS,
   };
-  gen.value = { ...gen.value, status: "done", jobId: job };
+  gen.value = { ...gen.value, status: "done", jobId: job, preview: null, standinUrl: null };
   compareView.value = "result";
   wasCached = false;
 }
@@ -331,6 +380,27 @@ export interface EstimateDeps {
 let estimateTimer: ReturnType<typeof setTimeout> | null = null;
 let estimateAbort: AbortController | null = null;
 export const ESTIMATE_DEBOUNCE_MS = 400;
+const ORIGINAL_ESTIMATE: Estimate = {
+  plan: { crops: [], refused: null },
+  warnings: [],
+  est_seconds: 0,
+  mask_fraction: 0,
+};
+
+/** The camera is at the photo's own viewpoint (the view settings do not move the camera, but a zoom may add holes). */
+export function isOriginalView(orbit: OrbitParams, view: ViewParams = viewParams.value): boolean {
+  const eps = 1e-6;
+  return (
+    Math.abs(orbit.yawDeg) < eps &&
+    Math.abs(orbit.pitchDeg) < eps &&
+    Math.abs(orbit.dolly) < eps &&
+    Math.abs(orbit.pan[0]) < eps &&
+    Math.abs(orbit.pan[1]) < eps &&
+    view.fScale >= 1
+  );
+}
+/** Set by the viewer: true while a coverage request is outstanding (the estimate then waits). */
+export const estimateBlocked = { fn: (): boolean => false };
 
 /**
  * Ask for the plan of the current view (debounced, latest wins: a newer view cancels the request in flight).
@@ -346,8 +416,18 @@ export function scheduleEstimate(
   if (estimateTimer) clearTimeout(estimateTimer);
   estimateAbort?.abort();
   if (generating.value) return;
+  if (isOriginalView(orbit)) {
+    // nothing to invent at the photo's own viewpoint: no request (also keeps the GPU free for the live meter)
+    estimate.value = { state: "ready", estimate: ORIGINAL_ESTIMATE };
+    return;
+  }
   estimate.value = { state: "loading" };
-  estimateTimer = setTimeout(() => {
+  const run = (waited: number): void => {
+    // the live coverage meter comes first: the estimate waits (at most 3 s) while its request is outstanding
+    if (estimateBlocked.fn() && waited < 3000) {
+      estimateTimer = setTimeout(() => run(waited + 200), 200);
+      return;
+    }
     estimateTimer = null;
     const ctl = new AbortController();
     estimateAbort = ctl;
@@ -373,7 +453,8 @@ export function scheduleEstimate(
           message: e instanceof Error ? e.message : "estimate failed",
         };
       });
-  }, debounceMs);
+  };
+  estimateTimer = setTimeout(() => run(0), debounceMs);
 }
 
 /** Forget everything (another session was opened). */
