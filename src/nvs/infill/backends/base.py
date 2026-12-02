@@ -35,6 +35,7 @@ class InfillParams:
     strength: float = 0.9999
     guidance: float = 7.5
     crop_size: int = 1024  # square, multiple of 64
+    preview_every: int = 4  # a LatentPreview every N steps and at the last one; 0 = none
 
     def validate(self) -> None:
         if not 1 <= self.steps <= 100:
@@ -47,6 +48,8 @@ class InfillParams:
             raise ValueError(f"crop_size must be a positive multiple of 64, got {self.crop_size}")
         if self.seed is not None and not 0 <= self.seed < 2**32:
             raise ValueError("seed must be in [0, 2**32)")
+        if not 0 <= self.preview_every <= 50:
+            raise ValueError(f"preview_every must be in [0, 50], got {self.preview_every}")
         if len(self.prompt) > 200:
             raise ValueError("prompt is limited to 200 characters")
 

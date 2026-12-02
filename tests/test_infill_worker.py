@@ -90,6 +90,36 @@ def test_load_run_three_crops_events_and_outputs(tmp_path):
     assert st["loaded"] and st["backend"] == "stub"
 
 
+def test_previews_travel_with_the_progress_events(tmp_path):
+    root, work, img, mask = make_work(tmp_path)
+    plan = plan_for(mask)
+
+    async def scenario(every):
+        c = client_for(root, step_delay_s=0.02)
+        await c.start()
+        await c.wait_ready(20)
+        h = c.submit(
+            req(
+                "p",
+                "infill.run_crops",
+                work_dir=str(work),
+                plan=plan,
+                params={"steps": 12, "preview_every": every},
+            )
+        )
+        end = await h.wait(60)
+        await c.stop()
+        return end, h
+
+    end, h = run(scenario(4))
+    assert end.type == "result"
+    prev = [e.data for e in h.events if e.type == "progress" and "preview" in e.data]
+    assert prev and all(p["stage"] == "crop" and len(p["preview"]["box"]) == 4 for p in prev)
+    assert prev[-1]["step"] == 12  # the last step of a crop always gets one
+    end0, h0 = run(scenario(0))
+    assert not [e for e in h0.events if e.type == "progress" and "preview" in e.data]
+
+
 def test_cancel_mid_crop_and_between_crops_then_next_job_works(tmp_path):
     root, work, img, mask = make_work(tmp_path)
     plan = plan_for(mask)

@@ -139,6 +139,41 @@ def test_happy_path_events_files_fidelity_and_exif(client, sid):
     assert work_dirs(client, sid) == []  # no leftovers
 
 
+def test_previews_stand_in_and_size_reach_the_event_stream(client, sid):
+    import base64
+
+    with client.websocket_connect(f"/api/sessions/{sid}/events", headers=HOST) as ws:
+        job = start(client, sid, yaw=7.0, seed=61, steps=12)
+        events = []
+        while True:
+            e = ws.receive_json()
+            if e.get("job") == job["job_id"]:
+                events.append(e)
+            if e["type"] in ("infill.done", "error", "infill.cancelled") and e.get("job") == job["job_id"]:
+                break
+    plan = next(
+        e for e in events if e["type"] == "infill.progress" and e["stage"] == "plan" and "fill_url" in e
+    )
+    info = client.get(f"/api/sessions/{sid}").json()
+    assert plan["size"] == [info["width"], info["height"]]
+    assert plan["fill_url"].endswith(f"{job['job_id']}.fill.png")
+    previews = [e["preview"] for e in events if e["type"] == "infill.progress" and e.get("preview")]
+    assert previews, "the stub emits previews"
+    for p in previews:
+        raw = base64.b64decode(p["jpeg_b64"])
+        assert raw[:2] == bytes([0xFF, 0xD8]) and len(raw) <= 60_000
+        x, y, w, h = p["box"]
+        assert 0 <= x and 0 <= y and x + w <= info["width"] and y + h <= info["height"]
+    # previews are not results: only the final image is stored
+    assert client.get(f"/api/sessions/{sid}/results/{job['job_id']}.png").status_code == 200
+    # and they can be switched off
+    off = start(client, sid, yaw=7.5, seed=62, steps=12, preview=False)
+    with client.websocket_connect(f"/api/sessions/{sid}/events", headers=HOST) as ws:
+        pass
+    body = wait_job(client, off["job_id"])
+    assert body["state"] == "done"
+
+
 def test_cache_hit_returns_same_job_and_done_event(client, sid):
     first = start(client, sid, yaw=-5.0, seed=11)
     wait_job(client, first["job_id"])
