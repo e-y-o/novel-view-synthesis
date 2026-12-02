@@ -54,3 +54,42 @@ def ensure_license(accept: bool = False) -> None:
         f"the Depth Pro 2 licence must be accepted: pass --accept-license or set {ACCEPT_ENV}=1\n"
         + LICENSE_NOTICE
     )
+
+
+INFILL_NOTICE = """\
+The infill model (diffusers/stable-diffusion-xl-1.0-inpainting-0.1, derived from Stability AI's SDXL
+base) is released under the CreativeML Open RAIL++-M licence, which includes use-based restrictions. Its weights are
+downloaded to your machine (about 6.5 GB) and are not part of this repository. By continuing you confirm
+that your use complies with that licence
+(https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md).
+This project is not endorsed by Stability AI."""
+
+INFILL_ACCEPT_ENV = "NVS_ACCEPT_INFILL_LICENSE"
+_INFILL_MARKER = "infill-license-accepted"
+
+
+def infill_license_accepted() -> bool:
+    return (data_dir() / _INFILL_MARKER).exists()
+
+
+def ensure_infill_license(accept: bool = False) -> None:
+    """Like ``ensure_license`` for the infill model; the stub backend does not call it."""
+    from nvs.cli.errors import CliError
+
+    if infill_license_accepted():
+        return
+    if accept or os.environ.get(INFILL_ACCEPT_ENV) == "1":
+        d = data_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / _INFILL_MARKER).write_text("accepted\n")
+        return
+    if sys.stdin is not None and sys.stdin.isatty():
+        print(INFILL_NOTICE)
+        if input("Accept and continue? [y/N] ").strip().lower() in ("y", "yes"):
+            ensure_infill_license(accept=True)
+            return
+        raise CliError("licence not accepted")
+    raise CliError(
+        f"the infill model licence must be accepted: pass --accept-license or set {INFILL_ACCEPT_ENV}=1\n"
+        + INFILL_NOTICE
+    )

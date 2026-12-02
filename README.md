@@ -34,6 +34,13 @@ depth model runs. Apple releases them under a **research-only licence** (`LICENS
 shows this notice and asks you to accept it once (`--accept-license`, or `NVS_ACCEPT_DEPTHPRO2_LICENSE=1` for
 scripts). The choice is remembered in `data/` (not tracked). This project is not endorsed by Apple.
 
+**Infill model (optional, for the Generate feature).** `uv sync --group infill` installs the packages,
+`uv run nvs fetch-model infill` downloads the fp16 SDXL inpainting files (about 6.5 GB, pinned revision `115134f`)
+into the Hugging Face cache (or `NVS_MODEL_DIR`), and `uv run nvs infill-status` shows whether everything is ready.
+The model is released under the CreativeML Open RAIL++-M licence with use restrictions; a notice is shown once
+(`--accept-license` or `NVS_ACCEPT_INFILL_LICENSE=1`). `nvs serve --infill-model <id-or-folder>` (or
+`NVS_INFILL_MODEL`) selects another copy. Without the group, `nvs serve` and everything else still work.
+
 ## Usage
 
 ```powershell
@@ -216,9 +223,9 @@ views for the tests.
   Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License
   Agreement. The depth backend is an interface (`nvs.depth.base.DepthBackend`) so another model can be used
   where research-only terms do not fit. This project is not endorsed by Apple.
-- The optional `infill` dependency group (for the later generative infill milestone) pulls in `diffusers` and
-  friends; model weights for that stage are likewise never part of this repository and have their own terms
-  (for example Stable Diffusion XL: CreativeML Open RAIL++-M).
+- **SDXL inpainting** (`diffusers/stable-diffusion-xl-1.0-inpainting-0.1`, optional `infill` group): downloaded on
+  request with `nvs fetch-model infill`, never part of this repository. The model card lists CreativeML Open RAIL++-M;
+  its use restrictions apply to your use. This project is not endorsed by Stability AI.
 
 ## Licence of this repository
 

@@ -39,14 +39,18 @@ dev = [
 infill = [
     "accelerate>=1.16.0",
     "diffusers>=0.43.0",
+    "huggingface_hub>=1.0",
+    "psutil>=7.2.2",
+    "safetensors>=0.8.0",
+    "transformers>=5.24.1",
+]
+# M0 spikes (FLUX, Moebius, MI-GAN): not needed by the app
+spikes = [
     "einops>=0.8.2",
     "gguf>=0.19.0",
     "omegaconf>=2.4.0",
     "onnxruntime>=1.32.0",
     "opencv-python-headless>=5.1.0.95",
-    "psutil>=7.2.2",
-    "safetensors>=0.8.0",
-    "transformers>=5.24.1",
 ]
 
 [build-system]
@@ -70,6 +74,7 @@ select = ["E", "F", "I", "UP", "B"]
 "src/nvs/core/view.py" = ["E501"]  # docstring
 "tests/test_bglayer*.py" = ["E501"]
 "src/nvs/infill/*.py" = ["E501"]  # docstrings
+"src/nvs/licence.py" = ["E501"]  # notice text
 "tests/test_virtual_fov.py" = ["E501"]
 "tests/test_resilience.py" = ["E501"]
 "tests/golden/*.py" = ["E501"]
