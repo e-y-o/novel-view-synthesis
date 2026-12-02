@@ -13,9 +13,21 @@ ASSET_NAMES = ("color.jpg", "depth.f16", "sky.u8", "meta.json")
 BACKGROUND_ASSETS = ("bg_color.jpg", "bg_depth.f16", "bg_mask.u8")
 ALL_ASSET_NAMES = ASSET_NAMES + BACKGROUND_ASSETS
 BACKGROUND_VERSION = (
-    1  # bump when the layer algorithm changes: older sessions become "stale" and are backfilled
+    2  # bump when the layer algorithm changes: older sessions become "stale" and are backfilled
 )
-PAD_FRAC = 0.15
+PAD_MIN, PAD_MAX = 0.15, 0.35  # pad per side as a share of the preview size (M4/T01: was a fixed 0.15)
+PAD_YAW_DEG, PAD_MARGIN = 12.0, 1.1
+PAD_FRAC = PAD_MIN  # kept for callers that need a default
+
+
+def pad_frac_for(f_px: float, width: int) -> float:
+    """Pad share per side from the focal length: covers the shift of far content at ``PAD_YAW_DEG`` of yaw.
+
+    ``frac = clamp(1.1 * f_px * tan(12 deg) / width, 0.15, 0.35)`` rounded up to 0.01 (a tele photo needs more
+    pad for the same angle; the upper cap bounds texture memory, about 55 MB at 2048x1536).
+    """
+    raw = PAD_MARGIN * f_px * math.tan(math.radians(PAD_YAW_DEG)) / max(1, width)
+    return min(PAD_MAX, max(PAD_MIN, math.ceil(raw * 100) / 100))
 
 
 def pad_sizes(width: int, height: int, frac: float = PAD_FRAC) -> tuple[int, int]:
@@ -59,7 +71,10 @@ def validate_dir(directory: Path) -> dict | None:
 def _valid_background(directory: Path, bg: dict, pw: int, ph: int) -> bool:
     px, py = int(bg["pad_x"]), int(bg["pad_y"])
     w, h = int(bg["width"]), int(bg["height"])
-    if (px, py) != pad_sizes(pw, ph) or (w, h) != (pw + 2 * px, ph + 2 * py):
+    frac = bg.get("pad_frac")
+    if not isinstance(frac, (int, float)) or not PAD_MIN <= frac <= PAD_MAX:
+        return False
+    if (px, py) != pad_sizes(pw, ph, float(frac)) or (w, h) != (pw + 2 * px, ph + 2 * py):
         return False
     depth_file = directory / "bg_depth.f16"
     if depth_file.stat().st_size != w * h * 2:

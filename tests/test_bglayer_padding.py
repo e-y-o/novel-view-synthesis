@@ -3,6 +3,7 @@ import torch
 from synth import Plane, Scene, Texture, render, scene_room
 
 from nvs.core.camera import make_camera
+from nvs.preview.layout import PAD_MAX, PAD_MIN, pad_frac_for
 from nvs.render.bglayer import PadParams, build_background, pad_background, pad_sizes
 
 W, H, FPX = 320, 240, 300.0
@@ -10,7 +11,7 @@ W, H, FPX = 320, 240, 300.0
 
 def _truth(scene):
     """The frame and the ring around it rendered with one bigger camera (same f, same principal point)."""
-    px, py = pad_sizes(W, H)
+    px, py = pad_sizes(W, H, pad_frac_for(FPX, W))
     big = make_camera(torch.eye(3), torch.zeros(3), FPX, W + 2 * px, H + 2 * py)
     colour, depth, _ = render(scene, big)
     sky = ~torch.isfinite(depth)
@@ -29,7 +30,7 @@ def test_sizes_symmetry_and_exact_centre():
     c = colour[:, py:-py, px:-px].contiguous()
     d = depth[py:-py, px:-px].contiguous()
     c_pad, d_pad, ax, ay = pad_background(c, d, FPX)
-    assert (ax, ay) == (px, py) == (48, 36)
+    assert (ax, ay) == (px, py) == pad_sizes(W, H, pad_frac_for(FPX, W))
     assert c_pad.shape == (3, H + 2 * py, W + 2 * px) and d_pad.shape == (H + 2 * py, W + 2 * px)
     assert torch.equal(c_pad[:, py:-py, px:-px], c)
     assert torch.equal(d_pad[py:-py, px:-px], d)
@@ -121,3 +122,13 @@ def test_build_performance_2048(capsys):
     with capsys.disabled():
         print("build_background 2048x1536 (ms):", runs[2])
     assert runs[2]["total"] < 400
+
+
+def test_pad_frac_formula():
+    assert pad_frac_for(100, 1000) == PAD_MIN  # wide angle: the minimum
+    assert pad_frac_for(5000, 1000) == PAD_MAX  # tele: the cap
+    assert pad_frac_for(1.0 * 2048 * 0.86, 2048) == pytest.approx(0.21, abs=0.011)  # ~31 mm eq.
+    fr = [pad_frac_for(f, 1000) for f in range(200, 3000, 100)]
+    assert fr == sorted(fr)  # monotone in focal length
+    px, py = pad_sizes(2048, 1536, 0.22)
+    assert (px, py) == (451, 338) and isinstance(px, int)

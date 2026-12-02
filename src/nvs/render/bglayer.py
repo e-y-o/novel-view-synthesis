@@ -60,7 +60,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-from nvs.preview.layout import BACKGROUND_VERSION, PAD_FRAC, pad_sizes  # noqa: F401
+from nvs.preview.layout import BACKGROUND_VERSION, PAD_FRAC, pad_frac_for, pad_sizes  # noqa: F401
 
 _Q_BITS = 4096  # quantisation steps of ln z inside the packed key
 _LN_LO, _LN_HI = math.log(1e-3), math.log(1e5)
@@ -398,7 +398,7 @@ def background_colour_fallback(
 # =====================================================================================================
 @dataclass(frozen=True)
 class PadParams:
-    pad_frac: float = PAD_FRAC
+    pad_frac: float | None = None  # None: derived from the focal length (``pad_frac_for``)
     depth_mode: str = "inv_linear"  # "inv_linear" | "reflect" | "replicate"
     grad_px: int = 16  # window for the inverse-depth gradient
     sigma0_px: float = 2.0  # colour blur at the frame edge
@@ -447,7 +447,7 @@ def pad_background(
     *,
     pad: tuple[int, int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, int, int]:
-    """Pad ``c_bg`` [3,H,W] and ``d_bg`` [H,W] by ``pad`` (default 15 % per side, symmetric).
+    """Pad ``c_bg`` [3,H,W] and ``d_bg`` [H,W] by ``pad`` (default: ``pad_frac_for(f_px, W)`` per side, 15 to 35 %, symmetric).
 
     Returns ``(c_pad, d_pad, pad_x, pad_y)``. The centre of both outputs equals the input exactly.
 
@@ -458,7 +458,11 @@ def pad_background(
     """
     p = params
     _, H, W = c_bg.shape
-    pad_x, pad_y = pad if pad is not None else pad_sizes(W, H, p.pad_frac)
+    pad_x, pad_y = (
+        pad
+        if pad is not None
+        else pad_sizes(W, H, p.pad_frac if p.pad_frac is not None else pad_frac_for(f_px, W))
+    )
     Hp, Wp = H + 2 * pad_y, W + 2 * pad_x
     dev = c_bg.device
     # ---- depth
@@ -513,6 +517,7 @@ class BackgroundLayer:
     pad_y: int
     params: dict
     ms: dict
+    pad_frac: float = 0.0  # share per side actually used
 
     def color_u8(self):
         """The padded colour as an HxWx3 uint8 numpy array (debug and packaging)."""
@@ -536,7 +541,7 @@ def build_background(
 
     Invariants other tickets rely on: the centre of ``c_pad`` / ``d_pad`` is bit-identical to the unpadded colour /
     ``d_bg`` (and ``d_bg == depth`` outside ``m_fg``); ``d_pad`` is finite, strictly positive and inside the float16
-    range; the pad is symmetric (``pad_x = ceil(0.15 W)``, ``pad_y = ceil(0.15 H)``) so the principal point stays at
+    range; the pad is symmetric (``pad_x = ceil(frac W)``, ``pad_y = ceil(frac H)``, ``frac`` from the focal length) so the principal point stays at
     the centre of the padded canvas and ``f_px`` is unchanged; outside ``m_fg`` the colour equals the photo.
     """
     import time
@@ -557,6 +562,7 @@ def build_background(
     c_bg = background_colour(color, geom, colour_params)
     t = lap("colour", t)
     c_pad, d_pad, pad_x, pad_y = pad_background(c_bg, geom.d_bg, f_px, pad_params)
+    frac = pad_params.pad_frac if pad_params.pad_frac is not None else pad_frac_for(f_px, color.shape[2])
     lap("pad", t)
     ms["total"] = round(sum(ms.values()), 2)
     return BackgroundLayer(
@@ -565,6 +571,7 @@ def build_background(
         m_fg=geom.m_fg,
         pad_x=pad_x,
         pad_y=pad_y,
+        pad_frac=frac,
         params={
             "geometry": dict(vars(bg_params)),
             "colour": dict(vars(colour_params)),

@@ -29,10 +29,11 @@ def _oracle_layer(synth, scene, scene_name, width, height, f_px, pw, ph):
 
     from nvs.core.camera import make_camera
     from nvs.depth.refine import sky_and_clamp
-    from nvs.preview.layout import pad_sizes
+    from nvs.preview.layout import pad_frac_for, pad_sizes
     from nvs.render.bglayer import BackgroundLayer
 
-    px, py = pad_sizes(pw, ph)
+    frac = pad_frac_for(f_px, pw)
+    px, py = pad_sizes(pw, ph, frac)
     bg_scene = synth.Scene(
         [p for i, p in enumerate(scene.primitives) if i not in FOREGROUND[scene_name]], sky=scene.sky
     )
@@ -50,6 +51,7 @@ def _oracle_layer(synth, scene, scene_name, width, height, f_px, pw, ph):
         m_fg=fg,
         pad_x=px,
         pad_y=py,
+        pad_frac=frac,
         params={"oracle": True},
         ms={"total": 0.0},
     )
