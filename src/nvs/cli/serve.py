@@ -42,6 +42,9 @@ def register(sub: argparse._SubParsersAction) -> None:
         help="allow binding a non-loopback host (anyone on the network can drive the server)",
     )
     p.add_argument("--cache-max-gb", type=float, default=None, help="depth cache size cap in GB (default 5)")
+    p.add_argument(
+        "--infill-model", default=None, help="infill model id or local directory (NVS_INFILL_MODEL)"
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging and tracebacks")
     p.set_defaults(handler=_serve)
 
@@ -68,6 +71,10 @@ def _serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
+    if args.infill_model:
+        import os
+
+        os.environ["NVS_INFILL_MODEL"] = args.infill_model  # read by nvs.infill.model, also in the workers
     config = ServerConfig.from_env().with_overrides(
         host=args.host,
         port=args.port,
