@@ -103,7 +103,7 @@ unless you ask).
 behind (a classical layer, no generative model): the preview shows it instead of an empty backdrop when you orbit, and
 the full-resolution render fills holes with it by default ("Background (classical fill)"; "Transparent", "Magenta"
 and "Black" still mark them). "Show holes" (`H`) hatches what a generator would have to invent (red) and what lies
-outside the photo (blue); the 15 % border around the photo is filled with a soft continuation. Photos analysed by
+outside the photo (blue); the border around the photo (15 to 35 %, from the focal length) is filled with a soft continuation. Photos analysed by
 an older version build the layer on first open. The fill is smooth by design: fences, foliage and reflections look
 blurry behind the move, not sharp.
 
@@ -157,7 +157,7 @@ model. `dist`, `fixtures`, `e2e-results` and `node_modules` are not tracked.
 ## Known limits
 
 - Holes are filled with a classical soft stand-in (web app) or only marked (CLI); generative infill is planned.
-  Beyond the 15 % border around the photo the preview shows the plain backdrop.
+  Beyond that border the preview shows the plain backdrop.
 - The browser preview is a depth mesh: thin structures (wires, fences) and depth edges can tear or smear a little
   more than in the full-resolution render. Only Chromium has been tested; Firefox and Safari are untested.
 - Large moves create large holes; the quality of anything painted into them degrades quickly above ~25 % of

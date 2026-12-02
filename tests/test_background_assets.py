@@ -39,8 +39,8 @@ def test_package_writes_and_validates_background_files(tmp_path):
     out = tmp_path / "preview"
     info = package_preview(rgb, res, intr, out)
     pw, ph = info["preview_width"], info["preview_height"]
-    px, py = pad_sizes(pw, ph)
     bg = info["background"]
+    px, py = pad_sizes(pw, ph, bg["pad_frac"])
     assert (bg["version"], bg["pad_x"], bg["pad_y"]) == (BACKGROUND_VERSION, px, py)
     assert (bg["width"], bg["height"]) == (pw + 2 * px, ph + 2 * py)
     assert set(bg) >= {"params", "ms"}
@@ -193,7 +193,7 @@ def test_analyze_emits_background_phase_and_serves_assets(client):
     assert body["background_state"] == "ready"
     bg = body["meta"]["background"]
     pw, ph = body["meta"]["preview_width"], body["meta"]["preview_height"]
-    assert (bg["pad_x"], bg["pad_y"]) == pad_sizes(pw, ph)
+    assert (bg["pad_x"], bg["pad_y"]) == pad_sizes(pw, ph, bg["pad_frac"])
     r = client.get(f"/api/sessions/{sid}/assets/bg_depth.f16")
     assert r.status_code == 200 and len(r.content) == bg["width"] * bg["height"] * 2
     assert client.get(f"/api/sessions/{sid}/assets/bg_color.jpg").headers["content-type"] == "image/jpeg"

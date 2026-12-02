@@ -257,6 +257,7 @@ def background_info(layer) -> dict[str, Any]:
     h, w = layer.d_pad.shape
     return {
         "version": BACKGROUND_VERSION,
+        "pad_frac": layer.pad_frac,
         "pad_x": layer.pad_x,
         "pad_y": layer.pad_y,
         "width": int(w),
