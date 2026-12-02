@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 Event = dict[str, Any]
-DROPPABLE = frozenset({"analyze.progress"})
+DROPPABLE = frozenset({"analyze.progress", "infill.progress"})  # a newer one follows; previews are big
 REMEMBERED = frozenset(  # per session and family: only the latest of these (main flow, infill flow)
     {
         "analyze.progress",

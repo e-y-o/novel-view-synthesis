@@ -12,6 +12,7 @@ from nvs.infill.backends.base import (
     InfillError,
     InfillOOM,
     InfillParams,
+    LatentPreview,
     StepCallback,
     check_inputs,
 )
@@ -42,6 +43,27 @@ class StubBackend:
     def is_loaded(self) -> bool:
         return self._loaded
 
+    @staticmethod
+    def _fill(params: InfillParams):
+        """The deterministic fill field [S, S, 3] in 0..1 and the rng positioned for the jitter."""
+        s = params.crop_size
+        rng = np.random.default_rng(params.seed if params.seed is not None else 0)
+        g = max(2, s // 128)
+        low = rng.random((g, g, 3), dtype=np.float32)
+        yy, xx = np.mgrid[0:s, 0:s].astype(np.float32) / s * (g - 1)
+        y0, x0 = yy.astype(int), xx.astype(int)
+        y1, x1 = np.minimum(y0 + 1, g - 1), np.minimum(x0 + 1, g - 1)
+        fy, fx = (yy - y0)[..., None], (xx - x0)[..., None]
+        noise_f = (
+            low[y0, x0] * (1 - fy) * (1 - fx)
+            + low[y0, x1] * (1 - fy) * fx
+            + low[y1, x0] * fy * (1 - fx)
+            + low[y1, x1] * fy * fx
+        )
+        stripes = (((np.arange(s)[:, None] + np.arange(s)[None, :]) // 8) % 2)[..., None] * 0.15
+        fill = np.clip(0.25 + 0.5 * noise_f + stripes, 0, 1)
+        return fill, rng
+
     def run(
         self,
         crop_rgb: np.ndarray,
@@ -53,6 +75,9 @@ class StubBackend:
         check_inputs(crop_rgb, crop_mask, params)
         if not self._loaded:
             self.load()
+        final, rng = self._fill(params)
+        noise = np.random.default_rng(1234).random(final.shape, dtype=np.float32)
+        every = params.preview_every
         for step in range(params.steps):
             if cancel is not None and cancel():
                 raise InfillCancelled()
@@ -63,23 +88,13 @@ class StubBackend:
             if self.step_delay_s:
                 time.sleep(self.step_delay_s)
             if on_step:
-                on_step(step + 1, params.steps, None)
-        s = params.crop_size
-        rng = np.random.default_rng(params.seed if params.seed is not None else 0)
-        g = max(2, s // 128)
-        low = rng.random((g, g, 3), dtype=np.float32)
-        yy, xx = np.mgrid[0:s, 0:s].astype(np.float32) / s * (g - 1)
-        y0, x0 = yy.astype(int), xx.astype(int)
-        y1, x1 = np.minimum(y0 + 1, g - 1), np.minimum(x0 + 1, g - 1)
-        fy, fx = (yy - y0)[..., None], (xx - x0)[..., None]
-        noise = (
-            low[y0, x0] * (1 - fy) * (1 - fx)
-            + low[y0, x1] * (1 - fy) * fx
-            + low[y1, x0] * fy * (1 - fx)
-            + low[y1, x1] * fy * fx
-        )
-        stripes = (((np.arange(s)[:, None] + np.arange(s)[None, :]) // 8) % 2)[..., None] * 0.15
-        fill = np.clip(0.25 + 0.5 * noise + stripes, 0, 1)
+                preview = None
+                if every and ((step + 1) % every == 0 or step + 1 == params.steps):
+                    t = (step + 1) / params.steps  # noise at the start, the final pattern at the end
+                    small = ((1 - t) * noise + t * final)[::8, ::8]
+                    preview = LatentPreview(np.rint(np.clip(small, 0, 1) * 255).astype(np.uint8))
+                on_step(step + 1, params.steps, preview)
+        fill = final
         out = crop_rgb.astype(np.float32)
         jitter = rng.integers(-3, 4, out.shape).astype(np.float32)
         out = np.clip(out + jitter, 0, 255)  # drift outside the mask, as the real model does

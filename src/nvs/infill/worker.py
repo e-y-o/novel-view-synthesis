@@ -197,6 +197,10 @@ def _run_crops(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     def on_progress(d: dict[str, Any]) -> None:
         ctx.progress(d.pop("pct"), stage="crop", **d)
 
+    def on_preview(d: dict[str, Any]) -> None:
+        d = dict(d)
+        ctx.progress(d.pop("pct"), stage="crop", **d)
+
     try:
         run = run_plan(
             image,
@@ -209,6 +213,7 @@ def _run_crops(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
             on_progress=on_progress,
             cancel=lambda: ctx.cancelled,
             on_crop_done=lambda img: _save_png(img, work / "current.png"),
+            on_preview=on_preview if int(base.get("preview_every", 4)) > 0 else None,
         )
     except InfillCancelled:
         raise JobCancelled from None

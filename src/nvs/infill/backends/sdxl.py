@@ -19,9 +19,11 @@ from nvs.infill.backends.base import (
     InfillError,
     InfillOOM,
     InfillParams,
+    LatentPreview,
     StepCallback,
     check_inputs,
 )
+from nvs.infill.preview import MATRIX
 
 VRAM_FRACTION = 0.92
 
@@ -95,11 +97,23 @@ class SdxlBackend:
             gen.seed()
         total = max(1, int(params.steps * params.strength))  # diffusers runs int(steps * strength) steps
 
+        every = params.preview_every
+        matrix = None
+
         def on_end(_pipe, step, _timestep, kwargs):
+            nonlocal matrix
             if cancel is not None and cancel():
                 raise InfillCancelled()
             if on_step:
-                on_step(step + 1, total, None)
+                preview = None
+                last = step + 1 >= total
+                if every and ((step + 1) % every == 0 or last) and "latents" in kwargs:
+                    lat = kwargs["latents"][0].detach().float()  # [4, h/8, w/8], scaled latents
+                    if matrix is None or matrix.device != lat.device:
+                        matrix = torch.tensor(MATRIX, dtype=torch.float32, device=lat.device)
+                    rgb = lat.permute(1, 2, 0) @ matrix[:4] + matrix[4]
+                    preview = LatentPreview(rgb.clamp(0, 255).round().byte().cpu().numpy())
+                on_step(step + 1, total, preview)
             return kwargs
 
         oom = False
@@ -117,6 +131,7 @@ class SdxlBackend:
                 padding_mask_crop=None,
                 output_type="np",
                 callback_on_step_end=on_end,
+                callback_on_step_end_tensor_inputs=["latents"],
             ).images[0]
         except torch.OutOfMemoryError:
             oom = True
