@@ -56,15 +56,7 @@ def _pivot_arg(text: str) -> float | str:
     return v
 
 
-def register(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser(
-        "render",
-        help="render a novel view from a single photo (holes are marked, not filled)",
-        description="Render a novel view of a photo at its full resolution. Positive yaw moves the camera "
-        "to the right (the scene appears to shift left), positive pitch moves it up.",
-    )
-    p.add_argument("image", type=Path, help="input photo (JPEG, PNG, HEIC, WebP)")
-    p.add_argument("--out", type=Path, default=None, help="output .png/.jpg (default: <name>-view.png)")
+def add_pose_args(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("pose")
     g.add_argument("--yaw", type=float, default=0.0, help="degrees, positive = camera moves right")
     g.add_argument("--pitch", type=float, default=0.0, help="degrees, positive = camera moves up")
@@ -72,9 +64,15 @@ def register(sub: argparse._SubParsersAction) -> None:
     g.add_argument("--pan-x", type=float, default=0.0, help="metres, camera moves right")
     g.add_argument("--pan-y", type=float, default=0.0, help="metres, camera moves down")
     g.add_argument("--pivot", type=_pivot_arg, default="auto", help="orbit pivot depth in metres or 'auto'")
+
+
+def add_intrinsics_args(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("intrinsics")
     g.add_argument("--f-px", type=float, default=None, help="focal length in pixels (overrides EXIF)")
     g.add_argument("--focal-35mm", type=float, default=None, help="35mm-equivalent focal length in mm")
+
+
+def add_depth_args(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("depth")
     g.add_argument(
         "--depth-model", choices=sorted(DEPTH_MODELS), default="h", help="h (default) or s (low VRAM)"
@@ -86,9 +84,26 @@ def register(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help=f"accept the Depth Pro 2 licence (or set {ACCEPT_ENV}=1)",
     )
+
+
+def register(sub: argparse._SubParsersAction) -> None:
+    p = sub.add_parser(
+        "render",
+        help="render a novel view from a single photo (holes are marked, not filled)",
+        description="Render a novel view of a photo at its full resolution. Positive yaw moves the camera "
+        "to the right (the scene appears to shift left), positive pitch moves it up.",
+    )
+    p.add_argument("image", type=Path, help="input photo (JPEG, PNG, HEIC, WebP)")
+    p.add_argument("--out", type=Path, default=None, help="output .png/.jpg (default: <name>-view.png)")
+    add_pose_args(p)
+    add_intrinsics_args(p)
+    add_depth_args(p)
     g = p.add_argument_group("holes")
     g.add_argument(
-        "--hole", choices=["alpha", "black", "magenta"], default="alpha", help="how holes are marked"
+        "--hole",
+        choices=["alpha", "black", "magenta", "background"],
+        default="alpha",
+        help="how holes are marked",
     )
     g.add_argument("--save-mask", type=Path, default=None, help="write the feathered hole mask (8-bit PNG)")
     g.add_argument("--save-classes", type=Path, default=None, help="write a colour-coded hole class map")
@@ -347,6 +362,16 @@ def print_report(r: RenderReport, timings: bool, file=None) -> None:
 
 
 def _render(args: argparse.Namespace) -> int:
+    if args.hole == "background":  # the stand-in of M3, same code path as `nvs generate --no-infill`
+        from nvs.cli.generate import defaults_from_render, print_report, run_generate
+
+        ns = defaults_from_render(args, out=args.out or Path(f"{args.image.stem}-view.png"), no_infill=True)
+        if args.clamp or args.save_classes or args.save_depth_vis:
+            raise CliError(
+                "--hole background does not support --clamp, --save-classes or --save-depth-vis yet"
+            )
+        print_report(run_generate(ns), args.timings)
+        return 0
     report = run_render(args)
     print_report(report, args.timings)
     return 0

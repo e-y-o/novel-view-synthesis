@@ -244,8 +244,17 @@ def _to_uint8(x: torch.Tensor) -> np.ndarray:
     return (x.detach().float().clamp(0, 1) * 255.0).round().to(torch.uint8).cpu().numpy()
 
 
+FOCAL_LENGTH = 0x920A
+FOCAL_LENGTH_35MM = 0xA405
+
+
 def _output_exif(
-    source: LoadedImage | None, width: int, height: int, comment: str | None, keep_gps: bool
+    source: LoadedImage | None,
+    width: int,
+    height: int,
+    comment: str | None,
+    keep_gps: bool,
+    f35_scale: float = 1.0,
 ) -> Image.Exif | None:
     if source is None or not source.exif_bytes:
         if not comment:
@@ -259,6 +268,11 @@ def _output_exif(
         sub[PIXEL_X_DIM] = width
         sub[PIXEL_Y_DIM] = height
         sub.pop(MAKER_NOTE, None)
+        if f35_scale != 1.0 and f35_scale > 0:  # a virtual zoom changes the effective focal length
+            if FOCAL_LENGTH_35MM in sub:
+                sub[FOCAL_LENGTH_35MM] = max(1, round(float(sub[FOCAL_LENGTH_35MM]) / f35_scale))
+            if FOCAL_LENGTH in sub:
+                sub[FOCAL_LENGTH] = float(sub[FOCAL_LENGTH]) / f35_scale
         exif[EXIF_IFD] = sub
         if not keep_gps:
             exif.pop(GPS_IFD, None)
@@ -281,6 +295,8 @@ def save_image(
     comment: str | None = None,
     keep_gps: bool = False,
     png_compress_level: int = 3,
+    f35_scale: float = 1.0,
+    xmp: bytes | None = None,
 ) -> None:
     """Write rgb [3, H, W] float in [0, 1] (sRGB) as PNG or JPEG (by extension), full resolution.
 
@@ -288,6 +304,8 @@ def save_image(
     EXIF is carried over (Orientation=1, pixel dimensions updated, thumbnail and MakerNote dropped, GPS
     dropped unless ``keep_gps``); ``comment`` is stored as UserComment/ImageDescription. PNG uses zlib level
     ``png_compress_level`` (3: much faster than the default 6 at 12 MP, files a bit larger).
+    ``f35_scale`` divides the EXIF focal lengths (virtual zoom); ``xmp`` is an XMP packet embedded after
+    saving (PNG iTXt or a JPEG APP1 segment). JPEG uses 4:4:4 chroma.
     """
     path = Path(path)
     ext = path.suffix.lower()
@@ -297,7 +315,7 @@ def save_image(
         raise ValueError(f"rgb must be [3, H, W], got {tuple(rgb.shape)}")
     arr = _to_uint8(rgb).transpose(1, 2, 0)
     height, width = arr.shape[:2]
-    exif = _output_exif(source, width, height, comment, keep_gps)
+    exif = _output_exif(source, width, height, comment, keep_gps, f35_scale)
     kwargs = {"icc_profile": _srgb_icc_bytes()}
     if exif is not None:
         kwargs["exif"] = exif
@@ -310,4 +328,10 @@ def save_image(
     else:
         if alpha is not None:
             warnings.warn("JPEG has no alpha channel; alpha ignored", UserWarning, stacklevel=2)
-        Image.fromarray(np.ascontiguousarray(arr)).save(path, format="JPEG", quality=quality, **kwargs)
+        Image.fromarray(np.ascontiguousarray(arr)).save(
+            path, format="JPEG", quality=quality, subsampling=0, **kwargs
+        )
+    if xmp:
+        from nvs.infill.output import embed_xmp
+
+        embed_xmp(path, xmp)
