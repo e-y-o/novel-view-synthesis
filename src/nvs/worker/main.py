@@ -245,14 +245,16 @@ def _run_job(
     cancel_flags: dict[str, threading.Event],
     lock: threading.Lock,
     send: Callable,
+    handlers: dict[str, Handler] | None = None,
 ) -> None:
+    registry = HANDLERS if handlers is None else handlers
     with lock:
         cancel = cancel_flags[request.id]
     try:
         if cancel.is_set():  # cancelled while queued
             send(Event(request.id, CANCELLED))
             return
-        fn = HANDLERS.get(request.kind)
+        fn = registry.get(request.kind)
         if fn is None:
             send(
                 Event(request.id, ERROR, {"code": "unknown_job", "message": f"unknown job {request.kind!r}"})

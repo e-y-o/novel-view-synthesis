@@ -76,6 +76,7 @@ select = ["E", "F", "I", "UP", "B"]
 "src/nvs/infill/*.py" = ["E501"]  # docstrings
 "src/nvs/licence.py" = ["E501"]  # notice text
 "tests/test_infill_backends.py" = ["E501"]
+"tests/test_infill_worker.py" = ["E501"]
 "tests/test_virtual_fov.py" = ["E501"]
 "tests/test_resilience.py" = ["E501"]
 "tests/golden/*.py" = ["E501"]

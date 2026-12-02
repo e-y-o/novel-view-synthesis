@@ -18,6 +18,7 @@ from typing import Any
 from nvs.worker.main import worker_main
 from nvs.worker.protocol import (
     ERROR,
+    EXITED,
     FAILED,
     READY,
     STARTING,
@@ -81,8 +82,12 @@ class WorkerClient:
         *,
         auto_restart: bool = True,
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
+        target: Callable[..., None] = worker_main,
+        name: str = "nvs-worker",
     ):
         self.config = config
+        self._target = target
+        self._name = name
         self.auto_restart = auto_restart
         self.backoff = backoff
         self._status = WorkerStatus(STARTING, "not started")
@@ -145,7 +150,7 @@ class WorkerClient:
         req_recv, req_send = ctx.Pipe(duplex=False)
         ev_recv, ev_send = ctx.Pipe(duplex=False)
         proc = ctx.Process(
-            target=worker_main, args=(req_recv, ev_send, self.config), name="nvs-worker", daemon=True
+            target=self._target, args=(req_recv, ev_send, self.config), name=self._name, daemon=True
         )
         self._gen += 1
         gen = self._gen
@@ -247,6 +252,9 @@ class WorkerClient:
 
     def _on_dead(self, gen: int) -> None:
         if gen != self._gen or self._stopping:
+            return
+        if self._status.state == EXITED:  # idle exit: the worker said goodbye, nothing failed
+            self._fail_inflight("the worker exited", code="worker_died")
             return
         proc = self._proc
         code = proc.exitcode if proc is not None else None

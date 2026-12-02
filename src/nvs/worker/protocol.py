@@ -21,6 +21,7 @@ TERMINAL = frozenset({RESULT, ERROR, CANCELLED})
 STARTING = "starting"
 READY = "ready"
 FAILED = "error"
+EXITED = "exited"  # the worker left on purpose (idle exit): not a crash, no restart
 
 
 @dataclass(frozen=True)
