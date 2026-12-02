@@ -1,4 +1,4 @@
-import { holdCompare, renderState, showResult } from "../state/render";
+import { holdCompare, renderState, showMask, showResult } from "../state/render";
 
 /**
  * The finished render over the viewport. It ignores the pointer and takes no focus, so the camera controls under
@@ -16,6 +16,16 @@ export function ResultOverlay() {
         width={out.result.width}
         height={out.result.height}
       />
+      {showMask.value && out.result.mask_url && (
+        <img
+          class="hole-mask"
+          src={out.result.mask_url}
+          alt="Hole mask: bright where the background layer filled the image"
+          width={out.result.width}
+          height={out.result.height}
+          data-testid="hole-mask"
+        />
+      )}
     </div>
   );
 }

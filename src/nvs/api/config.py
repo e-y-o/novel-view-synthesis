@@ -26,12 +26,17 @@ class ServerConfig:
     port: int = 8765
     data_dir: Path = field(default_factory=_default_data_dir)
     max_upload_mb: int = 200
+    cache_max_gb: float = 5.0  # depth cache cap (least recently used entries are evicted)
     stub: bool = False  # no GPU: fake depth (T03)
     preload_depth: bool = True
     open_browser: bool = False
     dev: bool = False  # also accept the Vite dev-server origin
     start_worker: bool = True  # spawn the GPU worker with the app (tests turn this off)
     web_dist: Path | None = None  # built frontend; default <repo>/web/dist
+
+    @property
+    def cache_max_bytes(self) -> int:
+        return int(self.cache_max_gb * 1024**3)
 
     @property
     def max_upload_bytes(self) -> int:

@@ -8,13 +8,16 @@
  */
 import { signal } from "@preact/signals";
 import {
+  checkView,
   clampOrbit,
+  isDefaultView,
   orbitToJson,
   poseToJson,
   type CameraController,
   type CameraSpec,
   type OrbitLimits,
   type OrbitParams,
+  type ViewParams,
 } from "../camera";
 import {
   LatestWinsLoop,
@@ -26,6 +29,7 @@ import {
   type LimitResult,
 } from "../api/coverage";
 import type { PoseJson } from "../camera";
+import { viewParams } from "./viewParams";
 
 /** Hole fraction up to which the result is "calm"; also the default limit. Shared with the meter. */
 export const CALM_MAX = 0.12;
@@ -94,6 +98,8 @@ const PROBE_YAW = 45; // the controller's hard limits: how far the probes ask
 const PROBE_PITCH = 30;
 const LIMIT_ANIM_MS = 200;
 
+export { viewParams };
+
 export class ViewerLogic {
   private readonly loop: LatestWinsLoop<PoseJson, { coverage: Coverage; ms: number }>;
   private probeAbort: AbortController | null = null;
@@ -130,12 +136,17 @@ export class ViewerLogic {
 
   /** Every pose change: at most one coverage request in flight, newest pose wins. */
   onChange(orbit: OrbitParams, camera: CameraSpec): void {
-    this.loop.update(poseToJson(camera, orbit));
+    this.loop.update(poseToJson(camera, orbit, viewParams.value));
   }
 
   private options(): LimitOptions {
     const s = limitSettings.value;
-    return { maxHoleFraction: s.maxFraction, countOutOfFrame: s.countOutOfFrame };
+    const view = viewParams.value;
+    return {
+      maxHoleFraction: s.maxFraction,
+      countOutOfFrame: s.countOutOfFrame,
+      ...(isDefaultView(view) ? {} : { view }),
+    };
   }
 
   /** (Re)install the soft limit from fresh probes, or remove it when limiting is off. */
@@ -178,6 +189,25 @@ export class ViewerLogic {
     }
   }
 
+  private viewTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * The shared `viewParams` changed (FOV, relief): refresh the coverage at once and, once the slider settles
+   * (300 ms), the limit probes, which are four server calls.
+   */
+  viewChanged(): void {
+    if (this.disposed) return;
+    this.onChange(this.controller.orbit, this.controller.camera);
+    if (this.viewTimer) clearTimeout(this.viewTimer);
+    this.viewTimer = setTimeout(() => void this.applySettings(), 300);
+  }
+
+  /** Set the view and refresh. */
+  setView(view: ViewParams): void {
+    viewParams.value = checkView(view);
+    this.viewChanged();
+  }
+
   /** Interaction settled: ask for the exact limit and animate back inside it if the view went too far. */
   async onCommit(orbit: OrbitParams): Promise<void> {
     if (this.disposed || !limitSettings.value.enabled) return;
@@ -216,6 +246,7 @@ export class ViewerLogic {
 
   dispose(): void {
     this.disposed = true;
+    if (this.viewTimer) clearTimeout(this.viewTimer);
     this.loop.dispose();
     this.probeAbort?.abort();
     this.commitAbort?.abort();

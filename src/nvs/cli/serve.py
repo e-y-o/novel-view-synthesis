@@ -41,6 +41,7 @@ def register(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="allow binding a non-loopback host (anyone on the network can drive the server)",
     )
+    p.add_argument("--cache-max-gb", type=float, default=None, help="depth cache size cap in GB (default 5)")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging and tracebacks")
     p.set_defaults(handler=_serve)
 
@@ -75,6 +76,7 @@ def _serve(args: argparse.Namespace) -> int:
         preload_depth=args.preload_depth,
         open_browser=args.open_browser,
         dev=args.dev,
+        cache_max_gb=args.cache_max_gb,
     )
     if not config.stub:
         ensure_license(accept=args.accept_license)  # before the worker may load weights

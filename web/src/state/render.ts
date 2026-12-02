@@ -4,6 +4,8 @@
  */
 import { signal } from "@preact/signals";
 import { ApiError } from "../api/client";
+import { requestBackground } from "../api/sessions";
+import { viewParams } from "./viewParams";
 import {
   buildRenderBody,
   poseKey,
@@ -13,7 +15,7 @@ import {
   type RenderResult,
 } from "../api/render";
 import { describeError, type ErrorInfo } from "../ui/helpers";
-import type { CameraSpec, OrbitParams } from "../camera";
+import type { CameraSpec, OrbitParams, ViewParams } from "../camera";
 
 export interface RenderOutcome {
   result: RenderResult;
@@ -21,6 +23,8 @@ export interface RenderOutcome {
   key: string;
   orbit: OrbitParams;
   options: RenderOptions;
+  /** The virtual camera settings the image was rendered with (file name suffix). */
+  view: ViewParams;
   filename: string;
 }
 
@@ -38,9 +42,11 @@ export interface RenderState {
 const EMPTY: RenderState = { status: "idle", startedAt: 0, outcome: null, error: null };
 
 export const renderState = signal<RenderState>({ ...EMPTY });
-export const renderOptions = signal<RenderOptions>({ hole: "transparent", fillSpecks: true });
+export const renderOptions = signal<RenderOptions>({ hole: "background", fillSpecks: true });
 /** Show the finished render over the preview (the Preview / Result toggle). */
 export const showResult = signal(false);
+/** Show the hole mask (`mask_url`) over the result. */
+export const showMask = signal(false);
 /** Space held: compare with the result without changing the toggle. */
 export const holdCompare = signal(false);
 /** Elapsed seconds while a render runs (for the spinner label). */
@@ -70,11 +76,13 @@ export async function startRender(
   orbit: OrbitParams,
   filename: string,
   deps: RenderDeps = defaultDeps,
+  retried = false,
 ): Promise<boolean> {
   if (renderState.value.status === "running") return false;
   const options = renderOptions.value;
-  const body = buildRenderBody(camera, orbit, options);
-  const key = poseKey(orbit, options);
+  const view = viewParams.value;
+  const body = buildRenderBody(camera, orbit, options, view);
+  const key = poseKey(orbit, options, view);
   abort = new AbortController();
   const mine = abort;
   const startedAt = deps.now();
@@ -93,6 +101,7 @@ export async function startRender(
         key,
         orbit: { ...orbit, pan: [orbit.pan[0], orbit.pan[1]] },
         options: { ...options },
+        view: { ...view },
         filename,
       },
       error: null,
@@ -106,6 +115,13 @@ export async function startRender(
       };
     } else {
       const code = e instanceof ApiError ? e.code : "unknown";
+      if (code === "recomputing" && !retried) {
+        stopTicker();
+        await new Promise((r) => setTimeout(r, 2500));
+        renderState.value = { ...renderState.value, status: "idle" };
+        return startRender(id, camera, orbit, filename, deps, true);
+      }
+      if (code === "background_missing") void requestBackground(id).catch(() => undefined);
       const info = describeError(
         code,
         e instanceof ApiError ? e.status : 0,

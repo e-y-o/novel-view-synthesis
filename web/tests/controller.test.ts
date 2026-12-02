@@ -630,3 +630,31 @@ describe("DOM input", () => {
     expect(c.orbit.dolly).toBe(0);
   });
 });
+
+describe("pivot map (depth strength)", () => {
+  it("keeps the identity at relief 1 and orbits the remapped scene point otherwise", () => {
+    const calls: number[][][] = [];
+    const c = new CameraController({
+      pivotZ: 2,
+      clock: new FakeClock(),
+      onChange: (_orbit, camera) => calls.push(camera.t.map((v) => [v])),
+    });
+    c.setViewport(1000, 1000);
+    const before = c.camera;
+    c.setPivotMap(null);
+    expect(c.camera.t).toEqual(before.t);
+    c.setOrbit({ yawDeg: 10, pitchDeg: 0, dolly: 0.2, pan: [0.1, 0], pivotZ: 2 });
+    const plain = c.camera;
+    c.setPivotMap((z) => z * 1.5); // the pivot moves to 3 m; dolly and pan scale by the same factor
+    const mapped = c.camera;
+    const expected = orbitPose({ yawDeg: 10, pitchDeg: 0, dolly: 0.3, pan: [0.15, 0], pivotZ: 3 });
+    for (let i = 0; i < 3; i += 1) expect(mapped.t[i]).toBeCloseTo(expected.t[i] as number, 9);
+    expect(mapped.t).not.toEqual(plain.t);
+    // the orbit the UI sees (true units) is unchanged by the map
+    expect(c.orbit.pivotZ).toBe(2);
+    expect(calls.length).toBeGreaterThan(0);
+    c.setPivotMap(null);
+    expect(c.camera.t).toEqual(plain.t);
+    c.dispose();
+  });
+});

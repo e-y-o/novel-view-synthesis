@@ -1,6 +1,7 @@
 import type { PreviewMeta } from "../gl/assets";
 import type { WorkerState } from "../state/session";
 import { exifChip } from "./helpers";
+import { FocalPopover } from "./FocalPopover";
 
 /** Focal length chip: calm when it comes from the file, amber when it is a guess. */
 export function ExifChipView({ meta }: { meta: PreviewMeta }) {
@@ -10,6 +11,7 @@ export function ExifChipView({ meta }: { meta: PreviewMeta }) {
     <span class={`chip ${chip.tone}`} title={extra.join("\n") || undefined} data-testid="exif-chip">
       {chip.tone === "warn" ? "⚠ " : ""}
       {chip.text}
+      <FocalPopover meta={meta} />
       {extra.length > 0 && (
         <details class="chip-more">
           <summary aria-label="Show warnings">ⓘ</summary>

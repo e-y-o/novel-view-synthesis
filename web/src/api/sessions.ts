@@ -85,3 +85,36 @@ export function uploadSession(
     xhr.send(form);
   });
 }
+
+export type BackgroundState = "ready" | "missing" | "stale" | "failed";
+
+/** Ask the server to build the background layer (idempotent). Resolves with the queue state. */
+export const requestBackground = (id: string): Promise<{ state: string }> =>
+  api<{ state: string }>(`/api/sessions/${id}/background`, { method: "POST" });
+
+/** The session's current layer state (`GET /api/sessions/<id>`). */
+export const getBackgroundState = async (id: string): Promise<BackgroundState> =>
+  (await api<SessionDetail & { background_state: BackgroundState }>(`/api/sessions/${id}`))
+    .background_state;
+
+export type IntrinsicsRequest = { focal_35mm: number } | { f_px: number } | { reset: true };
+
+/** Override or reset the focal length; the server re-analyses and publishes `analyze.progress` and `ready`. */
+export const putIntrinsics = (id: string, body: IntrinsicsRequest): Promise<{ state: string }> =>
+  api<{ state: string }>(`/api/sessions/${id}/intrinsics`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+export interface CacheStatus {
+  bytes: number;
+  entries: number;
+  max_bytes: number;
+}
+
+export const getCacheStatus = async (): Promise<CacheStatus> =>
+  (await api<{ cache: CacheStatus }>("/api/status")).cache;
+
+export const clearCache = (): Promise<CacheStatus> =>
+  api<CacheStatus>("/api/cache", { method: "DELETE" });

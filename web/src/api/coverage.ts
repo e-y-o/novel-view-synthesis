@@ -1,5 +1,5 @@
 /** Coverage and limit endpoints, and the latest-wins request loop that keeps them from piling up. */
-import type { OrbitJson, PoseJson } from "../camera";
+import { viewToJson, type OrbitJson, type PoseJson, type ViewParams } from "../camera";
 import { ApiError, postJson } from "./client";
 
 export interface Coverage {
@@ -22,6 +22,8 @@ export interface LimitResult {
 export interface LimitOptions {
   maxHoleFraction: number;
   countOutOfFrame: boolean;
+  /** Virtual camera settings; the limit follows the view. Default view when omitted. */
+  view?: ViewParams;
 }
 
 export async function fetchCoverage(
@@ -44,6 +46,7 @@ export async function fetchLimit(
       orbit,
       max_hole_fraction: options.maxHoleFraction,
       count_out_of_frame: options.countOutOfFrame,
+      ...(options.view && viewToJson(options.view) ? { view: viewToJson(options.view) } : {}),
     },
     { signal },
   );
@@ -52,7 +55,8 @@ export async function fetchLimit(
 /** Errors that mean "a newer request replaced this one" or "we cancelled it": never shown to the user. */
 export function isBenign(e: unknown): boolean {
   if (e instanceof DOMException && e.name === "AbortError") return true;
-  if (e instanceof ApiError) return e.code === "superseded" || e.code === "cancelled";
+  if (e instanceof ApiError)
+    return e.code === "superseded" || e.code === "cancelled" || e.code === "recomputing";
   return false;
 }
 

@@ -17,6 +17,7 @@ import {
   renderOptions,
   renderState,
   resetRender,
+  showMask,
   showResult,
   startRender,
   type RenderDeps,
@@ -285,7 +286,7 @@ describe("RenderPanel and overlay", () => {
       (screen.getByRole("button", { name: /Render full resolution/ }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
-    expect(screen.getByText(/Holes are marked, not filled/)).toBeTruthy();
+    expect(screen.getByText(/Holes are filled with a soft stand-in/)).toBeTruthy();
   });
 
   it("shows the result details, a download link with the built name, and marks it outdated", async () => {
@@ -354,5 +355,49 @@ describe("RenderPanel and overlay", () => {
     expect(screen.getByTestId("render-elapsed").textContent).toContain("Rendering");
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Render full resolution/ })).toBeNull();
+  });
+
+  it("background fill is the default option, maps to hole=background and offers the hole mask", async () => {
+    renderOptions.value = { hole: "background", fillSpecks: true };
+    const body = buildRenderBody(orbitPose(ORBIT), ORBIT, renderOptions.value);
+    expect(body.hole).toBe("background");
+    const withMask = { ...RESULT, mask_url: "/api/sessions/s/results/abc.mask.png" };
+    await startRender("s", orbitPose(ORBIT), ORBIT, "p.jpg", {
+      send: async () => withMask,
+      now: () => 0,
+    });
+    showResult.value = true;
+    showMask.value = false;
+    const view = render(
+      <div>
+        <RenderPanel sessionId="s" filename="p.jpg" controller={controller} pose={ORBIT} />
+        <ResultOverlay />
+      </div>,
+    );
+    expect(view.container.querySelector("[data-testid=hole-mask]")).toBeNull();
+    fireEvent.click(screen.getByTestId("show-mask"));
+    expect(showMask.value).toBe(true);
+    view.rerender(
+      <div>
+        <RenderPanel sessionId="s" filename="p.jpg" controller={controller} pose={ORBIT} />
+        <ResultOverlay />
+      </div>,
+    );
+    const img = view.container.querySelector("[data-testid=hole-mask]");
+    expect(img?.getAttribute("src")).toBe(withMask.mask_url);
+    showMask.value = false;
+  });
+
+  it("a missing background becomes a retry message and asks the server to build it", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("{}", { status: 202 })));
+    vi.stubGlobal("fetch", fetchMock);
+    await startRender("s", orbitPose(ORBIT), ORBIT, "p.jpg", {
+      send: () => Promise.reject(new ApiError(409, "background_missing", "no layer")),
+      now: () => 0,
+    });
+    expect(renderState.value.error?.title).toBe("Background not ready");
+    expect(renderState.value.error?.action).toBe("retry");
+    expect(fetchMock).toHaveBeenCalledWith("/api/sessions/s/background", expect.anything());
+    vi.unstubAllGlobals();
   });
 });

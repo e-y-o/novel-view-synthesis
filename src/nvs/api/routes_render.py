@@ -21,7 +21,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from nvs.api.errors import ApiError
 from nvs.api.sessions import SessionStore
+from nvs.core.view import check_f_scale, check_relief
 from nvs.jobs.scheduler import JobHandle, JobOutcome, Priority, Scheduler
+from nvs.preview.layout import BACKGROUND_VERSION, background_state
 
 MAX_T = 1000.0
 ROT_TOL = 1e-4  # same tolerance as nvs.core.camera.make_camera
@@ -35,6 +37,7 @@ STATUS_FOR_CODE = {
     "depth_missing": 409,
     "not_ready": 409,
     "invalid_request": 422,
+    "background_missing": 409,
 }
 
 
@@ -102,10 +105,28 @@ class Orbit(BaseModel):
         return v
 
 
+class ViewBody(BaseModel):
+    """Virtual camera settings that do not move the camera (``f_scale`` T08, ``relief`` T09)."""
+
+    f_scale: float = 1.0
+    relief: float = 1.0
+
+    @field_validator("f_scale")
+    @classmethod
+    def _f_scale(cls, v: float) -> float:
+        return check_f_scale(v)
+
+    @field_validator("relief")
+    @classmethod
+    def _relief(cls, v: float) -> float:
+        return check_relief(v)
+
+
 class PoseBody(BaseModel):
     R: list[list[float]]
     t: list[float]
     orbit: Orbit | None = None  # informational (UI display, EXIF note); R and t are authoritative
+    view: ViewBody | None = None  # defaults mean "as in M2"
 
     @field_validator("t")
     @classmethod
@@ -118,13 +139,14 @@ class PoseBody(BaseModel):
 
 class RenderBody(PoseBody):
     size: Literal["source", "preview"] = "source"
-    hole: Literal["alpha", "magenta", "black"] = "alpha"
+    hole: Literal["alpha", "magenta", "black", "background"] = "alpha"
     fill_specks: bool = True
     format: Literal["png", "jpg"] = "png"
 
 
 class LimitBody(BaseModel):
     orbit: Orbit
+    view: ViewBody | None = None
     max_hole_fraction: float | None = Field(default=None, gt=0.0, le=1.0)
     # The viewer excludes area outside the photo by default: infill cannot invent it well, and a telephoto
     # photo would otherwise hit the limit on out-of-frame area alone. The library default stays True.
@@ -163,6 +185,10 @@ def download_name(requested: str | None, fallback_stem: str, suffix: str) -> str
     return f"{stem[: 120 - len(suffix)]}{suffix}"
 
 
+def _view_payload(view: ViewBody | None) -> dict:
+    return view.model_dump() if view else {}
+
+
 def result_name(body: RenderBody, hole: str) -> str:
     """Content-addressed file name: identical requests map to the same file."""
 
@@ -177,12 +203,23 @@ def result_name(body: RenderBody, hole: str) -> str:
             hole,
             body.fill_specks,
             body.format,
+            BACKGROUND_VERSION if hole == "background" else 0,
+            round(body.view.f_scale, 4) if body.view else 1.0,
+            round(body.view.relief, 4) if body.view else 1.0,
         ]
     )
     return f"{hashlib.sha1(key.encode()).hexdigest()[:12]}.{body.format}"
 
 
-def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> APIRouter:
+def _with_urls(info: dict[str, Any], session_id: str, url: str) -> dict[str, Any]:
+    out = {**info, "url": url}
+    mask = out.pop("mask_name", None)
+    if mask:
+        out["mask_url"] = f"/api/sessions/{session_id}/results/{mask}"
+    return out
+
+
+def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir, recover=None) -> APIRouter:
     router = APIRouter(prefix="/api/sessions")
 
     def require_ready(session_id: str):
@@ -200,7 +237,7 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             "cache_dir": str(cache_dir),
         }
 
-    async def run(request: Request, handle: JobHandle) -> dict[str, Any]:
+    async def run(request: Request, handle: JobHandle, session_id: str | None = None) -> dict[str, Any]:
         """Wait for the job; cancel it if the client goes away; map every outcome to a result or an error."""
         waiter = asyncio.ensure_future(handle.result())
         try:
@@ -221,6 +258,17 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
             raise ApiError(409, "cancelled", "the request was cancelled")
         err = outcome.error or {"code": "internal", "message": "job failed"}
         code = err.get("code", "internal")
+        if code == "depth_missing" and recover is not None and session_id is not None:
+            # the cache evicted this photo's depth: recompute it once from the original, then ask the client
+            # to retry. A failure right after a recovery is real and surfaces as depth_missing.
+            state = recover(session_id)
+            if state in ("started", "pending"):
+                raise ApiError(
+                    409,
+                    "recomputing",
+                    "recomputing the depth of this photo; try again in a moment",
+                    {"Retry-After": "2"},
+                )
         raise ApiError(STATUS_FOR_CODE.get(code, 500), code, err.get("message", "job failed"))
 
     @router.post("/{session_id}/coverage")
@@ -228,12 +276,12 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
         require_ready(session_id)
         handle = scheduler.submit(
             "coverage",
-            {**common(session_id), "R": body.R, "t": body.t},
+            {**common(session_id), "R": body.R, "t": body.t, "view": _view_payload(body.view)},
             priority=Priority.INTERACTIVE,
             session=session_id,
             coalesce_key=f"cov:{session_id}",
         )
-        data = await run(request, handle)
+        data = await run(request, handle, session_id)
         return {"coverage": data["coverage"], "ms": data["ms"]}
 
     @router.post("/{session_id}/limit")
@@ -246,12 +294,13 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
                 "orbit": body.orbit.model_dump(),
                 "max_hole_fraction": body.max_hole_fraction,
                 "count_out_of_frame": body.count_out_of_frame,
+                "view": _view_payload(body.view),
             },
             priority=Priority.INTERACTIVE,
             session=session_id,
             coalesce_key=f"lim:{session_id}",
         )
-        data = await run(request, handle)
+        data = await run(request, handle, session_id)
         return {k: v for k, v in data.items() if k != "ms"}
 
     @router.post("/{session_id}/render")
@@ -260,12 +309,18 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
         hole = "magenta" if body.format == "jpg" and body.hole == "alpha" else body.hole  # JPEG: no alpha
         name = result_name(body, hole)
         url = f"/api/sessions/{session_id}/results/{name}"
+        if hole == "background" and background_state(store.meta(session_id)) != "ready":
+            raise ApiError(
+                409,
+                "background_missing",
+                "this photo has no background layer yet; request it with POST /api/sessions/<id>/background",
+            )
         existing = store.result_path(session_id, name)
         sidecar = store.result_path(session_id, name.rsplit(".", 1)[0] + ".json")
         if existing is not None and sidecar is not None:  # identical request: no GPU job
             try:
                 info = json.loads(sidecar.read_text(encoding="utf-8"))
-                return {**info, "url": url}
+                return _with_urls(info, session_id, url)
             except (OSError, ValueError):
                 pass
         original = store.original_path(session_id)
@@ -280,13 +335,14 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir) -> 
                 "size": body.size,
                 "hole": hole,
                 "fill_specks": body.fill_specks,
+                "view": _view_payload(body.view),
                 "name": name,
             },
             priority=Priority.RENDER,
             session=session_id,
         )
-        data = await run(request, handle)
-        return {**data, "url": url}
+        data = await run(request, handle, session_id)
+        return _with_urls(data, session_id, url)
 
     @router.get("/{session_id}/results/{name}")
     async def get_result(

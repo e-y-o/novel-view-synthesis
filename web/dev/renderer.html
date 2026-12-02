@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- Developer page (not part of the production build): http://localhost:5173/dev/renderer.html?scene=two_layers
-     Needs `npm run fixtures`. Query: scene, cols (mesh columns, default 1024), size=fit|1080p|4k, cut, bench=1, debug=1. -->
+     Needs `npm run fixtures`. Query: scene (two_layers, room, sky_tree, each also *_algo), layer=0|1, layeronly=1, cols (mesh columns, default 1024), size=fit|1080p|4k, cut, bench=1, debug=1. -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -48,7 +48,10 @@
   <body>
     <canvas id="gl"></canvas>
     <div id="hud"></div>
-    <div id="help">drag: orbit · wheel: dolly · dbl-click: reset · space: auto-orbit benchmark</div>
+    <div id="help">
+      drag: orbit · wheel: dolly · dbl-click: reset · space: auto-orbit benchmark · L: layer/colour
+      · O: layer only · hold P: peek behind
+    </div>
     <script type="module" src="./renderer.ts"></script>
   </body>
 </html>

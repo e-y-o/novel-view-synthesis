@@ -28,7 +28,15 @@ from nvs.core._pillow import MAX_PIXELS
 
 ID_RE = re.compile(r"^[0-9a-f]{64}$")
 RESULT_NAME_RE = re.compile(r"^[a-z0-9._-]{1,64}$")
-PREVIEW_ASSETS = ("color.jpg", "depth.f16", "sky.u8", "meta.json")
+PREVIEW_ASSETS = (
+    "color.jpg",
+    "depth.f16",
+    "sky.u8",
+    "meta.json",
+    "bg_color.jpg",
+    "bg_depth.f16",
+    "bg_mask.u8",
+)
 FORMAT_EXT = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "HEIF": "heic", "MPO": "jpg"}
 STATES = ("uploaded", "analyzing", "ready", "error")
 MAX_FILENAME = 120
@@ -104,6 +112,7 @@ class Session:
     width: int = 0
     height: int = 0
     bytes: int = 0
+    intrinsics_override: dict | None = None  # {"focal_35mm": x} or {"f_px": x}; None = EXIF / estimate
 
     def to_json(self) -> dict:
         return asdict(self)

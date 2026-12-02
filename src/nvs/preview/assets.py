@@ -25,9 +25,12 @@ The sky mask is max-pooled when downscaling so thin sky gaps between branches su
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
+import time
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -39,9 +42,11 @@ from PIL import Image
 from nvs.core.camera import choose_pivot
 from nvs.core.exif import ImageMeta
 from nvs.core.types import DepthResult, Intrinsics
-from nvs.preview.layout import SCHEMA, validate_dir
+from nvs.preview.layout import BACKGROUND_VERSION, SCHEMA, validate_dir
 
+log = logging.getLogger("nvs.preview")
 MAX_PREVIEW_SIDE = 2048
+BG_JPEG_QUALITY = 90
 JPEG_QUALITY = 92
 MAKE_TAG, MODEL_TAG = 0x010F, 0x0110
 _STAT_SAMPLES = 1_000_000
@@ -140,8 +145,12 @@ def package_preview(
     cached: bool = False,
     cache_key: str | None = None,
     warnings: list[str] | None = None,
+    background: bool = True,
+    progress: Callable[[str, float], None] | None = None,
 ) -> dict:
-    """Write the four assets into ``out_dir`` (atomically) and return the ``meta.json`` content.
+    """Write the assets into ``out_dir`` (atomically): the four M2 files plus, with ``background``, the layer.
+
+    Returns the ``meta.json`` content.
 
     ``rgb`` [3, H, W] float, ``depth_result.depth`` [H, W] metres at the same size. Raises ``PreviewError``
     if the written set fails validation; ``out_dir`` is then left as it was.
@@ -161,6 +170,22 @@ def package_preview(
     color = resample_color(rgb, ph, pw)
 
     stats = _depth_stats(depth_result.depth, depth_result.sky_mask)
+    pivot_z = float(choose_pivot(depth_result.depth, depth_result.sky_mask))
+    layer = None
+    warn = list(warnings or [])
+    if background:
+        if progress:
+            progress("background", 80.0)
+        try:
+            layer = _build_layer(
+                color, depth_f16, sky_u8, float(depth_result.f_px) * scale, pivot_z, rgb.device
+            )
+        except Exception as e:  # the viewer works without the layer: never fail the analysis for it
+            log.warning("background layer failed (%s): %s", type(e).__name__, e, exc_info=True)
+            warn.append("background_failed")
+        if progress:
+            progress("background", 88.0)
+            progress("package", 90.0)
     f_src = float(depth_result.f_px)
     info = {
         "schema": SCHEMA,
@@ -184,10 +209,12 @@ def package_preview(
             "cached": bool(cached),
             "cache_key": cache_key,  # lets render jobs find the full-resolution depth in the depth cache
         },
-        "pivot_z": float(choose_pivot(depth_result.depth, depth_result.sky_mask)),
+        "pivot_z": pivot_z,
         "exif": exif_summary(meta, exif_bytes),
-        "warnings": list(warnings or []),
+        "warnings": warn,
     }
+    if layer is not None:
+        info["background"] = background_info(layer)
 
     tmp = out_dir.with_name(out_dir.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -196,13 +223,120 @@ def package_preview(
         Image.fromarray(color).save(tmp / "color.jpg", "JPEG", quality=JPEG_QUALITY, optimize=True)
         (tmp / "depth.f16").write_bytes(depth_f16.tobytes())
         (tmp / "sky.u8").write_bytes(sky_u8.tobytes())
+        if layer is not None:
+            write_background_files(tmp, layer, pw, ph)
         (tmp / "meta.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
         if validate_dir(tmp) is None:
             raise PreviewError("written preview assets failed validation")
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        os.replace(tmp, out_dir)
+        publish_dir(tmp, out_dir)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return info
+
+
+# ------------------------------------------------------------------------------------ background layer
+def _build_layer(
+    color: np.ndarray, depth_f16: np.ndarray, sky_u8: np.ndarray, f_px: float, pivot_z: float, device
+):
+    """Build the layer from the preview arrays exactly as the browser sees them (float16-rounded depth)."""
+    from nvs.render.bglayer import build_background
+
+    ph, pw = color.shape[:2]
+    dev = device if torch.cuda.is_available() and str(device).startswith("cuda") else "cpu"
+    rgb = torch.from_numpy(np.array(color)).to(dev).permute(2, 0, 1).float() / 255.0
+    depth = torch.from_numpy(depth_f16.reshape(ph, pw).astype(np.float32)).to(dev)
+    sky = torch.from_numpy(sky_u8.reshape(ph, pw) > 0).to(dev)
+    layer = build_background(rgb, depth, sky, f_px, pivot_z)
+    if not (bool(torch.isfinite(layer.c_pad).all()) and bool(torch.isfinite(layer.d_pad).all())):
+        raise PreviewError("background layer contains non-finite values")
+    return layer
+
+
+def background_info(layer) -> dict[str, Any]:
+    h, w = layer.d_pad.shape
+    return {
+        "version": BACKGROUND_VERSION,
+        "pad_x": layer.pad_x,
+        "pad_y": layer.pad_y,
+        "width": int(w),
+        "height": int(h),
+        "params": layer.params,
+        "ms": layer.ms,
+    }
+
+
+def write_background_files(directory: Path, layer, pw: int, ph: int) -> None:
+    """``bg_color.jpg`` (padded, q90), ``bg_depth.f16`` (padded) and ``bg_mask.u8`` (unpadded, 255 = M_fg)."""
+    Image.fromarray(layer.color_u8()).save(
+        directory / "bg_color.jpg", "JPEG", quality=BG_JPEG_QUALITY, optimize=True
+    )
+    d = layer.d_pad.clamp(1e-3, 60000.0).cpu().numpy().astype("<f2")
+    (directory / "bg_depth.f16").write_bytes(d.tobytes())
+    mask = layer.m_fg.cpu().numpy().astype(np.uint8) * 255
+    if mask.shape != (ph, pw):
+        raise PreviewError("background mask does not match the preview size")
+    (directory / "bg_mask.u8").write_bytes(mask.tobytes())
+
+
+def publish_dir(tmp: Path, out_dir: Path) -> None:
+    """Replace ``out_dir`` by ``tmp``. Readers see the old or the new directory, never a half-written one."""
+    if out_dir.exists():
+        old = out_dir.with_name(out_dir.name + ".old")
+        shutil.rmtree(old, ignore_errors=True)
+        _replace_retrying(out_dir, old)
+        try:
+            _replace_retrying(tmp, out_dir)
+        except BaseException:
+            _replace_retrying(old, out_dir)
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+    else:
+        _replace_retrying(tmp, out_dir)
+
+
+def _replace_retrying(src: Path, dst: Path, attempts: int = 40, delay_s: float = 0.05) -> None:
+    """``os.replace`` that waits out Windows sharing violations (a reader holds a file in the directory)."""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay_s)
+
+
+def backfill_background(preview_dir: str | Path, device: str = "cuda") -> dict[str, Any]:
+    """Build (or rebuild) the layer of an existing preview directory and republish it atomically.
+
+    Reads only the preview files (no depth model, no original). Returns the new ``meta.background`` dict.
+    Raises ``PreviewError`` when the directory is not a valid asset set or the layer cannot be built.
+    """
+    out_dir = Path(preview_dir)
+    meta = validate_dir(out_dir)
+    if meta is None:
+        raise PreviewError("preview assets are missing or invalid")
+    pw, ph = int(meta["preview_width"]), int(meta["preview_height"])
+    with Image.open(out_dir / "color.jpg") as im:
+        color = np.asarray(im.convert("RGB"))
+    depth = np.fromfile(out_dir / "depth.f16", dtype="<f2")
+    sky = np.fromfile(out_dir / "sky.u8", dtype=np.uint8)
+    layer = _build_layer(color, depth, sky, float(meta["f_px_preview"]), float(meta["pivot_z"]), device)
+    tmp = out_dir.with_name(out_dir.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        for name in ("color.jpg", "depth.f16", "sky.u8"):
+            shutil.copyfile(out_dir / name, tmp / name)
+        write_background_files(tmp, layer, pw, ph)
+        meta = {**meta, "background": background_info(layer)}
+        meta["warnings"] = [w for w in meta.get("warnings", []) if w != "background_failed"]
+        (tmp / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        if validate_dir(tmp) is None:
+            raise PreviewError("written preview assets failed validation")
+        publish_dir(tmp, out_dir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return meta["background"]

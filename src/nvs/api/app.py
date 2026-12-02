@@ -9,11 +9,13 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from nvs.api.analysis import AnalysisService
+from nvs.api.cachestats import cache_stats, clear_cache, has_entry
 from nvs.api.config import ServerConfig
 from nvs.api.errors import ApiError
 from nvs.api.routes_events import make_events_router
@@ -65,7 +67,10 @@ def create_app(
     hub = EventHub()
     worker = worker or WorkerClient(WorkerConfig(stub=config.stub, preload_depth=config.preload_depth))
     scheduler = Scheduler(worker)
-    analysis = AnalysisService(store, scheduler, hub, config.data_dir / "cache")
+    analysis = AnalysisService(
+        store, scheduler, hub, config.data_dir / "cache", cache_max_bytes=config.cache_max_bytes
+    )
+    cache_dir = config.data_dir / "cache"
     worker.add_status_listener(lambda s: hub.publish(status_message(s)))
 
     @asynccontextmanager
@@ -96,7 +101,9 @@ def create_app(
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
-        return _error(exc.status, exc.code, exc.message)
+        resp = _error(exc.status, exc.code, exc.message)
+        resp.headers.update(exc.headers)
+        return resp
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -111,11 +118,25 @@ def create_app(
 
     app.include_router(
         make_sessions_router(
-            store, config.max_upload_bytes, on_created or analysis.on_created, analysis.on_deleted
+            store,
+            config.max_upload_bytes,
+            on_created or analysis.on_created,
+            analysis.on_deleted,
+            analysis.backfill,
+            analysis.reanalyze,
+            lambda meta: has_entry(cache_dir, ((meta or {}).get("depth") or {}).get("cache_key")),
         )
     )
-    app.include_router(make_events_router(hub, store, scheduler))
-    app.include_router(make_render_router(store, scheduler, config.data_dir / "cache"))
+    app.include_router(
+        make_events_router(hub, store, scheduler, lambda: cache_stats(cache_dir, config.cache_max_bytes))
+    )
+    app.include_router(make_render_router(store, scheduler, cache_dir, analysis.recover_depth))
+
+    @app.delete("/api/cache", status_code=200)
+    async def clear_depth_cache() -> dict:
+        """Empty the depth cache (idempotent). Sessions stay; their depth is recomputed when next needed."""
+        await run_in_threadpool(clear_cache, cache_dir)
+        return cache_stats(cache_dir, config.cache_max_bytes)
 
     if config.stub and config.dev:
         # Test hooks for the browser tests (T15): only with `nvs serve --stub --dev`, never otherwise.
@@ -130,6 +151,21 @@ def create_app(
                 scheduler.worker_wait_s = 1.0
             proc.kill()
             return {"killed": True, "restart": restart}
+
+        @app.post("/api/debug/strip-background/{session_id}")
+        async def debug_strip_background(session_id: str) -> dict:
+            """Turn a session into an M2-era one (no background layer), for the old-session browser test."""
+            import json as _json
+
+            d = store.root / session_id / "preview"
+            if not d.is_dir():
+                raise HTTPException(404, "no such session")
+            for name in ("bg_color.jpg", "bg_depth.f16", "bg_mask.u8"):
+                (d / name).unlink(missing_ok=True)
+            meta = _json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            meta.pop("background", None)
+            (d / "meta.json").write_text(_json.dumps(meta), encoding="utf-8")
+            return {"stripped": True}
 
         @app.post("/api/debug/restart-worker")
         async def debug_restart_worker() -> dict:

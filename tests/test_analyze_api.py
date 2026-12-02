@@ -64,7 +64,7 @@ def test_upload_events_phases_ready_and_assets(client):
     progress = [m for m in msgs if m["type"] == "analyze.progress"]
     assert all(m["session"] == sid for m in progress)
     phases = [m["phase"] for m in progress]
-    order = ["upload", "decode", "intrinsics", "depth", "package"]
+    order = ["upload", "decode", "intrinsics", "depth", "background", "package"]
     assert phases == sorted(phases, key=order.index)  # never goes backwards
     pcts = [m["pct"] for m in progress]
     assert pcts == sorted(pcts)
@@ -103,7 +103,7 @@ def test_live_phase_order_through_websocket(client):
     for m in msgs:
         if m["type"] == "analyze.progress" and (not phases or phases[-1] != m["phase"]):
             phases.append(m["phase"])
-    assert phases == ["upload", "decode", "intrinsics", "depth", "package"]
+    assert phases == ["upload", "decode", "intrinsics", "depth", "background", "package"]
     assert msgs[-1]["type"] == "ready"
 
 

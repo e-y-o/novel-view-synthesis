@@ -1,7 +1,7 @@
 """Worker job ``analyze``: photo -> depth (cached) -> preview assets in ``<session>/preview``.
 
 Payload: ``{path, out_dir, filename, cache_dir?, model?}``. Progress events carry ``phase`` (``decode``,
-``intrinsics``, ``depth``, ``package``) and an overall ``pct``. Errors use stable codes:
+``intrinsics``, ``depth``, ``background``, ``package``) and an overall ``pct``. Errors use stable codes:
 ``unsupported_image``, ``gpu_oom``, ``depth_failed``; a missing licence acceptance surfaces as
 ``licence_not_accepted`` from the backend.
 Imported by ``worker_main`` (it registers the handler); it imports torch: the web process must not.
@@ -49,7 +49,9 @@ def analyze(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     device = "cpu" if stub else "cuda"
     timings = _Timings(cuda=not stub)
     model = payload.get("model") or ctx.state.config.depth_model
-    cache = DepthCache(Path(payload["cache_dir"])) if payload.get("cache_dir") else DepthCache()
+    cap = payload.get("cache_max_bytes")
+    kw = {"max_bytes": int(cap)} if cap is not None else {}
+    cache = DepthCache(Path(payload["cache_dir"]), **kw) if payload.get("cache_dir") else DepthCache(**kw)
 
     def progress(phase: str, pct: float) -> None:
         ctx.progress(pct, phase=phase)
@@ -61,12 +63,13 @@ def analyze(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
             cache,
             model_name=model if not stub else "stub",
             device=device,
+            override_f_px=payload.get("override_f_px"),
+            override_35mm=payload.get("override_35mm"),
             progress=progress,
             stage=timings.stage,
             check_cancel=ctx.check_cancel,
         )
         ctx.check_cancel()
-        progress("package", 90.0)
         with timings.stage("package"):
             info = package_preview(
                 analysis.image.rgb,
@@ -79,6 +82,7 @@ def analyze(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
                 cached=analysis.cached,
                 cache_key=analysis.cache_key,
                 warnings=list(analysis.image.notes) + list(analysis.depth.notes),
+                progress=progress,
             )
     except PipelineError as e:
         raise JobError("unsupported_image", str(e)) from e
@@ -94,9 +98,33 @@ def analyze(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         if not stub:
             torch.cuda.empty_cache()  # leave room for the splat / next job
     progress("package", 100.0)
+    bg_ms = (info.get("background") or {}).get("ms", {}).get("total")
+    if bg_ms is not None:
+        timings.t["background"] = bg_ms / 1000.0
+        timings.t["package"] = max(0.0, timings.t.get("package", 0.0) - bg_ms / 1000.0)
     return {
         "width": info["width"],
         "height": info["height"],
         "cached": analysis.cached,
+        "background": "background" in info,
         "timings_ms": {k: round(v * 1000, 1) for k, v in timings.t.items()},
     }
+
+
+@handler("background")
+def background(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    """Backfill the background layer of an existing preview directory (``{preview_dir}``), atomically."""
+    from nvs.preview.assets import backfill_background
+
+    ctx.progress(0.0, phase="background")
+    try:
+        info = backfill_background(payload["preview_dir"], "cpu" if ctx.state.config.stub else "cuda")
+    except PreviewError as e:
+        raise JobError("background_failed", str(e)) from e
+    except torch.OutOfMemoryError as e:
+        raise JobError("gpu_oom", "The GPU ran out of memory while preparing the background.") from e
+    finally:
+        if not ctx.state.config.stub:
+            torch.cuda.empty_cache()
+    ctx.progress(100.0, phase="background")
+    return {"background": info["ms"]}

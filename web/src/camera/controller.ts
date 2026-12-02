@@ -70,6 +70,8 @@ export interface ControllerOptions {
   reducedMotion?: () => boolean;
   /** Called when pick-pivot mode turns on or off (a UI toggle mirrors it). */
   onPickMode?: (on: boolean) => void;
+  /** Called after a successful pivot pick with the canvas pixel (device pixels). */
+  onPivotPicked?: (canvasX: number, canvasY: number) => void;
   /** Depth (metres, source frame) at a canvas pixel, or `null` for sky / unknown. Needed for pivot picking. */
   depthAt?: (canvasX: number, canvasY: number) => number | null;
 }
@@ -106,8 +108,10 @@ export class CameraController {
   private readonly onChange: ControllerOptions["onChange"];
   private readonly onCommit: ControllerOptions["onCommit"];
   private readonly onPickMode: ControllerOptions["onPickMode"];
+  private readonly onPivotPicked: ControllerOptions["onPivotPicked"];
   private depthAt: ControllerOptions["depthAt"];
   private softLimit: SoftLimit = (o) => o;
+  private pivotMap: ((z: number) => number) | null = null;
   private width = 1000;
   private focalPx = 1000;
   private frame = 0;
@@ -130,6 +134,7 @@ export class CameraController {
     this.onChange = options.onChange;
     this.onCommit = options.onCommit;
     this.onPickMode = options.onPickMode;
+    this.onPivotPicked = options.onPivotPicked;
     this.depthAt = options.depthAt;
   }
 
@@ -145,7 +150,7 @@ export class CameraController {
   }
 
   get camera(): CameraSpec {
-    return orbitPose(this.allowed);
+    return this.poseOf(this.allowed);
   }
 
   /** True while an animation or inertia is running. */
@@ -302,10 +307,33 @@ export class CameraController {
     this.setPick(false);
     if (z === null || z === undefined || !(z > 0) || !Number.isFinite(z)) return false;
     this.setPivot(z);
+    this.onPivotPicked?.(x, y);
     return true;
   }
 
   /** Change the pivot depth keeping the camera pose exactly unchanged. */
+  /**
+   * Map the pivot depth to the one the pose is built from (depth strength, T09): with relief the scene point the
+   * user orbits around sits at `p·(z/p)^s`. Dolly and pan scale with the same ratio. `null` removes the map.
+   */
+  setPivotMap(map: ((z: number) => number) | null): void {
+    this.pivotMap = map;
+    this.dirty = true;
+    this.onChange?.(copy(this.allowed), this.poseOf(this.allowed));
+  }
+
+  private poseOf(o: OrbitParams): CameraSpec {
+    if (!this.pivotMap) return orbitPose(o);
+    const mapped = this.pivotMap(o.pivotZ);
+    const k = mapped / o.pivotZ;
+    return orbitPose({
+      ...o,
+      pivotZ: mapped,
+      dolly: o.dolly * k,
+      pan: [o.pan[0] * k, o.pan[1] * k],
+    });
+  }
+
   setPivot(pivotZ: number): void {
     if (!(pivotZ > 0)) throw new RangeError("pivotZ must be positive");
     this.stopMotion();
@@ -462,7 +490,7 @@ export class CameraController {
 
     if (this.dirty) {
       this.dirty = false;
-      this.onChange?.(copy(this.allowed), orbitPose(this.allowed));
+      this.onChange?.(copy(this.allowed), this.poseOf(this.allowed));
     }
     if (this.moving) this.schedule();
   }

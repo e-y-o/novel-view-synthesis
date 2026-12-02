@@ -1,10 +1,12 @@
 export * from "./assets";
+export * from "./capabilities";
 export * from "./cutRule";
 export * from "./layout";
 export {
   PreviewRenderer,
   RendererUnsupportedError,
   ShaderError,
+  type BackgroundLayerAssets,
   type CutMode,
   type DrawOptions,
   type PreviewMetaLite,

@@ -423,9 +423,12 @@ def test_client_disconnect_cancels_the_queued_job(client, sid):
     assert queue_after == 0 and ran == 0  # the job was removed and never ran
 
 
-def test_depth_missing_gives_409_and_asks_for_reupload(client):
+def test_depth_missing_without_an_original_still_asks_for_reupload(client):
+    """M3 T13 recovers a missing depth from the original; with the original gone the real error remains."""
     sid2 = upload_ready(client, make_jpeg((260, 200), seed=11), name="gone.jpg")
     shutil.rmtree(client.tmp / "cache" / "depth")
+    for original in (client.tmp / "sessions" / sid2).glob("original.*"):
+        original.unlink()
     r = client.post(f"/api/sessions/{sid2}/coverage", json=pose(5, 0, 3.0))
     assert r.status_code == 409 and r.json()["error"]["code"] == "depth_missing"
     assert "upload" in r.json()["error"]["message"]

@@ -24,6 +24,7 @@ import { ProgressView } from "./ui/ProgressView";
 import { RecentList } from "./ui/RecentList";
 import { TopBar } from "./ui/TopBar";
 import { ResultOverlay } from "./ui/ResultOverlay";
+import { Help } from "./ui/Help";
 import { Viewport, controllerSignal, pickModeSignal, poseSignal } from "./ui/Viewport";
 import { resetRender } from "./state/render";
 import { firstImageFile, parseHash } from "./ui/helpers";
@@ -126,6 +127,7 @@ export function App() {
             />
           )}
         </div>
+        <Help />
         <div class="side">
           {ready ? (
             <Panel
@@ -136,6 +138,7 @@ export function App() {
               pickMode={pickModeSignal.value}
               quality={meshQuality.value}
               onQuality={(q) => (meshQuality.value = q)}
+              f35={v.meta?.exif?.f35 ?? null}
             />
           ) : (
             <aside class="panel" aria-label="Controls">

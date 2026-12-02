@@ -6,10 +6,12 @@ import {
   elapsed,
   renderOptions,
   renderState,
+  showMask,
   showResult,
   startRender,
 } from "../state/render";
 import type { CameraController } from "../camera";
+import { viewParams } from "../state/viewParams";
 
 interface Props {
   sessionId: string | null;
@@ -19,6 +21,7 @@ interface Props {
 }
 
 const HOLES: { value: HoleMode; label: string }[] = [
+  { value: "background", label: "Background (classical fill)" },
   { value: "transparent", label: "Transparent" },
   { value: "magenta", label: "Magenta" },
   { value: "black", label: "Black" },
@@ -33,7 +36,7 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
   const running = s.status === "running";
   const ready = sessionId !== null && controller !== null;
   const out = s.outcome;
-  const stale = out && pose ? isStale(out.key, poseKey(pose, options)) : false;
+  const stale = out && pose ? isStale(out.key, poseKey(pose, options, viewParams.value)) : false;
 
   const render = (): void => {
     if (!sessionId || !controller) return;
@@ -105,7 +108,8 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
         </button>
       )}
       <p class="muted small">
-        About 1 to 3 s for a 12 MP photo. Holes are marked, not filled (infill is coming).
+        About 1 to 3 s for a 12 MP photo. Holes are filled with a soft stand-in; generative infill
+        is coming.
       </p>
 
       {s.error && (
@@ -153,8 +157,8 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
             <a
               class="btn"
               data-testid="download"
-              href={`${out.result.url}?download=1&filename=${encodeURIComponent(downloadName(out.filename, out.orbit))}`}
-              download={downloadName(out.filename, out.orbit)}
+              href={`${out.result.url}?download=1&filename=${encodeURIComponent(downloadName(out.filename, out.orbit, out.view))}`}
+              download={downloadName(out.filename, out.orbit, out.view)}
             >
               Download PNG
             </a>
@@ -164,6 +168,17 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
               </button>
             )}
           </div>
+          {out.result.mask_url && (
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={showMask.value}
+                onChange={(e) => (showMask.value = e.currentTarget.checked)}
+                data-testid="show-mask"
+              />
+              <span>Show hole mask</span>
+            </label>
+          )}
           <p class="muted small">Hold Space on the preview to compare quickly.</p>
         </div>
       )}

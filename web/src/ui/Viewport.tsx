@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { effect, signal, untracked } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   CameraController,
@@ -6,16 +6,24 @@ import {
   medianDepthAround,
   type OrbitParams,
 } from "../camera";
-import { assetUrl } from "../api/sessions";
+import { assetUrl, getSession } from "../api/sessions";
+import { backfillBackground } from "../state/background";
 import { PreviewRenderer, RendererUnsupportedError, fetchAssets } from "../gl";
 import { showError } from "../state/session";
-import { holdCompare, renderState, startRender } from "../state/render";
+import { holdCompare, renderState, showResult, startRender } from "../state/render";
+import { showHoles, toggleHoles } from "../state/holes";
 import { ViewerLogic } from "../state/viewer";
+import { viewParams } from "../state/viewParams";
+import { pivotForRelief } from "../camera";
+import { GlNotice, clearGlNotice, showResetNotice, showSoftwareNotice } from "./GlNotice";
 
 /** The live controller and pose, for the panel (reset button, pose readout, pick toggle). */
 export const controllerSignal = signal<CameraController | null>(null);
 export const poseSignal = signal<OrbitParams | null>(null);
 export const pickModeSignal = signal(false);
+/** Where the last pivot was picked (CSS pixels in the canvas), for the fading ring. */
+export const pivotMarker = signal<{ x: number; y: number; n: number } | null>(null);
+let markerCount = 0;
 
 interface Props {
   id: string;
@@ -46,11 +54,20 @@ export function Viewport({ id, filename, meshCols }: Props) {
     let keyCleanup: (() => void) | null = null;
     let detach: (() => void) | null = null;
     let observer: ResizeObserver | null = null;
+    let stopHoles: (() => void) | null = null;
+    let stopView: (() => void) | null = null;
     setReady(false);
 
     (async () => {
       try {
-        renderer = new PreviewRenderer(el, { meshCols });
+        renderer = new PreviewRenderer(el, {
+          meshCols,
+          debug: new URLSearchParams(location.search).has("gpu"), // GPU timer queries (benchmarks)
+        });
+        if (renderer.capabilities.software) showSoftwareNotice();
+        renderer.setContextListener((state) => {
+          if (state === "restored") showResetNotice();
+        });
         const assets = await fetchAssets(assetUrl(id, "").replace(/\/$/, ""));
         if (cancelled) return;
         await renderer.loadAssets(assets);
@@ -69,6 +86,15 @@ export function Viewport({ id, filename, meshCols }: Props) {
             logic?.onChange(orbit, camera);
           },
           onCommit: (orbit) => void logic?.onCommit(orbit),
+          onPivotPicked: (x, y) => {
+            const k = el.clientWidth ? el.width / el.clientWidth : 1;
+            markerCount += 1;
+            const n = markerCount;
+            pivotMarker.value = { x: x / k, y: y / k, n };
+            window.setTimeout(() => {
+              if (pivotMarker.value?.n === n) pivotMarker.value = null;
+            }, 800);
+          },
           onPickMode: (on) => {
             pickModeSignal.value = on;
             el.style.cursor = on ? "crosshair" : "grab";
@@ -93,7 +119,10 @@ export function Viewport({ id, filename, meshCols }: Props) {
         const c = controller;
         const onKeyDown = (e: KeyboardEvent): void => {
           if (e.ctrlKey || e.metaKey || e.altKey) return;
-          if (e.key === "Enter" && !e.repeat) {
+          if ((e.key === "h" || e.key === "H") && !e.repeat) {
+            e.preventDefault();
+            toggleHoles();
+          } else if (e.key === "Enter" && !e.repeat) {
             e.preventDefault();
             void startRender(id, c.camera, c.orbit, filenameOf());
           } else if (e.key === " " && renderState.value.outcome) {
@@ -107,15 +136,43 @@ export function Viewport({ id, filename, meshCols }: Props) {
         const onBlur = (): void => {
           holdCompare.value = false;
         };
+        const onDown = (): void => r.setInteracting(true);
+        const onUp = (): void => r.setInteracting(false);
+        el.addEventListener("pointerdown", onDown);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
         el.addEventListener("keydown", onKeyDown);
         el.addEventListener("keyup", onKeyUp);
         el.addEventListener("blur", onBlur);
         keyCleanup = () => {
+          el.removeEventListener("pointerdown", onDown);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
           el.removeEventListener("keydown", onKeyDown);
           el.removeEventListener("keyup", onKeyUp);
           el.removeEventListener("blur", onBlur);
           holdCompare.value = false;
         };
+        // the hatch is hidden while a rendered result covers the viewport
+        stopHoles = effect(() => {
+          const resultShown =
+            Boolean(renderState.value.outcome) && (showResult.value || holdCompare.value);
+          r.setOptions({ showHoles: showHoles.value && !resultShown });
+        });
+        // virtual camera settings (FOV, relief): renderer options, orbit pivot map, coverage and limits follow
+        const pivotRef = assets.meta.pivot_z;
+        let firstView = true; // the viewer logic already probes at creation
+        stopView = effect(() => {
+          const v = viewParams.value; // the only tracked read: everything below must not subscribe
+          untracked(() => {
+            r.setOptions({ fScale: v.fScale, relief: v.relief });
+            controller?.setPivotMap(
+              v.relief === 1 ? null : (z) => pivotForRelief(z, pivotRef, v.relief),
+            );
+            if (firstView) firstView = false;
+            else logic?.viewChanged();
+          });
+        });
         observer = new ResizeObserver(() => {
           r.resize();
           sync();
@@ -132,6 +189,21 @@ export function Viewport({ id, filename, meshCols }: Props) {
             canvas: el,
           };
         }
+        if (!assets.background) {
+          // an M2-era session: build the layer on the server and attach it when ready (no banner either way)
+          void backfillBackground(
+            id,
+            assetUrl(id, "").replace(/\/$/, ""),
+            async () => {
+              const detail = await getSession(id);
+              if (!detail.meta) throw new Error("session has no meta");
+              return detail.meta;
+            },
+            () => cancelled,
+          ).then((layer) => {
+            if (layer && !cancelled) r.setBackground(layer);
+          });
+        }
         controllerSignal.value = controller;
         poseSignal.value = controller.orbit;
         pickModeSignal.value = false;
@@ -145,6 +217,8 @@ export function Viewport({ id, filename, meshCols }: Props) {
 
     return () => {
       cancelled = true;
+      stopHoles?.();
+      stopView?.();
       detach?.();
       keyCleanup?.();
       delete (window as unknown as { __nvs?: unknown }).__nvs;
@@ -154,16 +228,28 @@ export function Viewport({ id, filename, meshCols }: Props) {
       renderer?.dispose();
       controllerSignal.value = null;
       poseSignal.value = null;
+      clearGlNotice();
     };
   }, [id, meshCols]);
 
   return (
-    <canvas
-      ref={canvas}
-      class={`viewport-canvas${ready ? " ready" : ""}`}
-      role="application"
-      aria-roledescription="3D preview"
-      aria-label="3D preview of your photo. Drag to orbit, scroll to zoom, double-click to reset, arrow keys to orbit."
-    />
+    <>
+      <canvas
+        ref={canvas}
+        class={`viewport-canvas${ready ? " ready" : ""}`}
+        role="application"
+        aria-roledescription="3D preview"
+        aria-label="3D preview of your photo. Drag to orbit, scroll to zoom, double-click to reset, arrow keys to orbit."
+      />
+      <GlNotice />
+      {pivotMarker.value && (
+        <span
+          class="pivot-marker"
+          style={{ left: `${pivotMarker.value.x}px`, top: `${pivotMarker.value.y}px` }}
+          data-testid="pivot-marker"
+          aria-hidden="true"
+        />
+      )}
+    </>
   );
 }

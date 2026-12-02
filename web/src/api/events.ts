@@ -4,6 +4,8 @@ export type ServerEvent =
   | { type: "status"; worker: "starting" | "ready" | "error"; detail: string }
   | { type: "analyze.progress"; session: string; phase: string; pct: number }
   | { type: "ready"; session: string }
+  | { type: "background.ready"; session: string }
+  | { type: "background.failed"; session: string; code: string }
   | { type: "error"; session?: string; code: string; message: string };
 
 export interface EventsOptions {

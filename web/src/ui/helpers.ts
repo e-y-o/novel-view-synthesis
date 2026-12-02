@@ -53,6 +53,18 @@ export interface ErrorInfo {
 }
 
 const BY_CODE: Record<string, ErrorInfo> = {
+  recomputing: {
+    title: "Recomputing depth…",
+    message:
+      "The saved depth for this photo was cleared to free space. It is being recomputed; try again in a moment.",
+    action: "retry",
+  },
+  background_missing: {
+    title: "Background not ready",
+    message:
+      "The soft background for this photo is still being prepared. Try again in a few seconds, or choose another hole option.",
+    action: "retry",
+  },
   unsupported_type: {
     title: "Not a supported image",
     message: `Use ${FORMATS_TEXT}.`,

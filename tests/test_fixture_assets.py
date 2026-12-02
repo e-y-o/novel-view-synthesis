@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nvs.preview.layout import ASSET_NAMES, validate_dir
+from nvs.preview.layout import ALL_ASSET_NAMES as ASSET_NAMES
+from nvs.preview.layout import validate_dir
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "make_fixture_assets.py"
 

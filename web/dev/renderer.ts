@@ -40,6 +40,12 @@ const urlOptions: Partial<DrawOptions> = {
   feather: flag("feather", true),
   skyBoundaryCut: flag("skycut", false),
   showSky: flag("sky", true),
+  backgroundMode: params.get("layer") === "0" ? "color" : "layer",
+  layerOnly: flag("layeronly", false),
+  showHoles: flag("holes", false),
+  fScale: num("fscale", 1),
+  relief: num("relief", 1),
+  layerGrain: num("grain", 0.8),
 };
 if (params.get("bg") === "magenta") urlOptions.background = [1, 0, 1];
 if (params.get("bg") === "gray") urlOptions.background = [0.5, 0.5, 0.5];
@@ -135,6 +141,8 @@ requestAnimationFrame(benchFrame);
 const gl = canvas.getContext("webgl2") as WebGL2RenderingContext;
 const dbg = gl.getExtension("WEBGL_debug_renderer_info");
 const gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "unknown GPU";
+const caps = renderer.capabilities;
+(window as unknown as { __caps?: unknown }).__caps = caps;
 let errorLog: number[] = [];
 function optionsLabel(): string {
   const o = currentOptions();
@@ -364,6 +372,14 @@ function currentOptions(): DrawOptions {
     skyBoundaryCut: false,
     showSky: true,
     background: [0.14, 0.14, 0.14],
+    backgroundMode: "layer",
+    layerFade: 0.1,
+    layerOnly: false,
+    showHoles: false,
+    fScale: 1,
+    relief: 1,
+    layerGrain: 0.8,
+    holesFlat: false,
     ...merged,
   };
 }
@@ -532,3 +548,20 @@ Object.assign(window, {
   },
 });
 apply();
+
+// ---- background layer A/B (T05): L toggles layer/colour, O shows L1 only, hold P to peek behind --------------
+window.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "l" || e.key === "L") {
+    setOptions({ backgroundMode: currentOptions().backgroundMode === "layer" ? "color" : "layer" });
+  } else if (e.key === "o" || e.key === "O") {
+    setOptions({ layerOnly: !currentOptions().layerOnly });
+  } else if (e.key === "h" || e.key === "H") {
+    setOptions({ showHoles: !currentOptions().showHoles });
+  } else if (e.key === "p" || e.key === "P") {
+    setOptions({ layerOnly: true });
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === "p" || e.key === "P") setOptions({ layerOnly: false });
+});
