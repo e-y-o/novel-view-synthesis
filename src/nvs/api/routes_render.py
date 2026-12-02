@@ -33,6 +33,8 @@ STATUS_FOR_CODE = {
     "worker_unavailable": 503,
     "worker_died": 503,
     "gpu_oom": 507,
+    "busy_infill": 409,
+    "infill_failed": 500,
     "timeout": 504,
     "depth_missing": 409,
     "not_ready": 409,
@@ -269,7 +271,8 @@ def make_render_router(store: SessionStore, scheduler: Scheduler, cache_dir, rec
                     "recomputing the depth of this photo; try again in a moment",
                     {"Retry-After": "2"},
                 )
-        raise ApiError(STATUS_FOR_CODE.get(code, 500), code, err.get("message", "job failed"))
+        headers = {"Retry-After": str(err.get("retry_after", "5"))} if code == "busy_infill" else None
+        raise ApiError(STATUS_FOR_CODE.get(code, 500), code, err.get("message", "job failed"), headers)
 
     @router.post("/{session_id}/coverage")
     async def coverage(session_id: str, body: PoseBody, request: Request) -> dict:

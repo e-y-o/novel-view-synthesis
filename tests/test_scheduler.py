@@ -388,7 +388,12 @@ def test_websocket_unknown_session_refused_and_status_route(client):
     r = client.get("/api/status")
     body = r.json()
     assert r.status_code == 200 and body["worker"]["state"] == "ready"
-    assert body["queue"]["length"] == 0 and set(body["timings"]) == {"interactive", "render", "analyze"}
+    assert body["queue"]["length"] == 0 and set(body["timings"]) == {
+        "interactive",
+        "render",
+        "analyze",
+        "infill",
+    }
 
 
 def test_hub_close_on_shutdown_closes_websocket_cleanly(tmp_path):

@@ -45,6 +45,15 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--infill-model", default=None, help="infill model id or local directory (NVS_INFILL_MODEL)"
     )
+    p.add_argument(
+        "--no-infill", dest="infill", action="store_false", default=None, help="disable the infill worker"
+    )
+    p.add_argument(
+        "--infill-idle-minutes",
+        type=float,
+        default=None,
+        help="unload the infill model and exit its process after this long idle (default 10)",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging and tracebacks")
     p.set_defaults(handler=_serve)
 
@@ -84,6 +93,9 @@ def _serve(args: argparse.Namespace) -> int:
         open_browser=args.open_browser,
         dev=args.dev,
         cache_max_gb=args.cache_max_gb,
+        infill=args.infill,
+        infill_idle_minutes=args.infill_idle_minutes,
+        infill_model=args.infill_model,
     )
     if not config.stub:
         ensure_license(accept=args.accept_license)  # before the worker may load weights
