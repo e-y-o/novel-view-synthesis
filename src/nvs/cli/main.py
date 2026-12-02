@@ -22,7 +22,7 @@ def _version() -> str:
 
 
 def _commands() -> list[Callable[[argparse._SubParsersAction], None]]:
-    from nvs.cli import backfill, export_preview, gc, infill, render, serve
+    from nvs.cli import backfill, export_preview, gc, generate, infill, render, serve
 
     return [
         render.register,
@@ -31,6 +31,7 @@ def _commands() -> list[Callable[[argparse._SubParsersAction], None]]:
         backfill.register,
         gc.register,
         infill.register,
+        generate.register,
     ]
 
 

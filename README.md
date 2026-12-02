@@ -69,6 +69,33 @@ the view is fast: about 1 s for a 12 MP photo, against about 7 s the first time 
 Supported inputs: JPEG, PNG, HEIC/HEIF, WebP (EXIF orientation and embedded colour profiles such as Display P3
 are handled; output is sRGB, keeps the source EXIF without GPS). Outputs: PNG or JPEG.
 
+### Command line: fill the holes (`nvs generate`)
+
+```powershell
+uv run nvs generate photo.jpg --yaw 6 --out out.png
+uv run nvs generate photo.jpg --yaw 6 --dry-run            # plan and time estimate only
+uv run nvs render photo.jpg --yaw 6 --hole background      # the soft stand-in only, no model
+```
+
+Needs `uv sync --group infill` and `uv run nvs fetch-model infill` (see "Model weights and licence"); `--stub`
+runs the whole flow without GPU or weights. It runs in one process and frees the depth model before the infill model
+loads. The result keeps the source resolution; pixels outside the filled area are the stand-in's, unchanged.
+
+| Flag | Meaning |
+|---|---|
+| `--yaw --pitch --dolly --pan-x --pan-y --pivot` | pose, as for `nvs render` |
+| `--f-px --focal-35mm --depth-model --depth-file --no-cache` | intrinsics and depth, as for `nvs render` |
+| `--zoom` (0.5 to 2), `--relief` (0.25 to 2) | virtual zoom and depth strength |
+| `--prompt` (at most 200 characters), `--seed`, `--steps` (10 to 50), `--strength` (0.5 to 1), `--guidance` (1 to 12), `--crop-max` (1024, 1280, 1536) | generation settings; the seed is printed |
+| `--no-infill`, `--dry-run` | stand-in only; print the plan and estimate |
+| `--save-fill`, `--save-mask`, `--save-plan` | the stand-in, the blend mask, the crop plan (JSON) |
+| `--quality`, `--strip-location`, `--no-xmp` | JPEG quality; drop GPS from the EXIF (kept by default, as in the source); omit the XMP record |
+| `--timings`, `--stub`, `--device` | stage table; fake depth and infill; device |
+
+The output carries the source EXIF (orientation 1, new pixel size, no thumbnail, focal length divided by `--zoom`)
+and an XMP record in the `nvs:` namespace with the model, revision, seed, steps, strength, guidance, prompt, pose,
+crop plan and layer version. No local paths are written.
+
 ## Web app
 
 ```powershell

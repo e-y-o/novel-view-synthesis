@@ -18,12 +18,13 @@ from typing import Any
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from PIL import Image
 
 from nvs.core.camera import make_camera
 from nvs.core.depthmap import apply_relief
-from nvs.core.imageio import _to_uint8, load_image, save_image
+from nvs.core.imageio import _to_uint8, load_image
+from nvs.infill.masks import inpaint_mask
+from nvs.infill.output import write_result
 from nvs.worker.main import JobContext, JobError, handler
 from nvs.worker.render_jobs import (
     CACHE,
@@ -76,11 +77,7 @@ def infill_compose(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     ctx.check_cancel()
     comp = compose_background(entry, session_dir, dev, rgb, depth, cam, True, f_px, view)
     ctx.check_cancel()
-    k = int(payload.get("dilate", 2))
-    binary = (comp.mask > 0.5).float()
-    if k > 0:
-        binary = F.max_pool2d(binary[None, None], 2 * k + 1, stride=1, padding=k)[0, 0]
-    binary = binary > 0
+    binary = inpaint_mask(comp.mask, int(payload.get("dilate", 2)))
     _save_png(_to_uint8(comp.image).transpose(1, 2, 0), work / "fill.png")
     _save_png((binary.cpu().numpy() * 255).astype(np.uint8), work / "mask.png")
     _save_png(_to_uint8(comp.mask), work / "maskf.png")
@@ -116,8 +113,14 @@ def infill_save(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     final = out_dir / f"{job}.png"
     tmp = out_dir / f"tmp-{os.getpid()}-{job}.png"  # keeps the extension: save_image picks the format from it
     try:
-        save_image(
-            tmp, tensor, source=source, quality=95, comment=str(payload.get("comment") or "nvs infill")
+        write_result(
+            tmp,
+            tensor,
+            source=source,
+            comment=str(payload.get("comment") or "nvs infill"),
+            info=payload.get("info"),
+            f_scale=float(payload.get("f_scale", 1.0)),
+            strip_location=True,  # the server keeps the M2 behaviour: no GPS in results
         )
         os.replace(tmp, final)
     finally:

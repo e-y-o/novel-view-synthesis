@@ -34,7 +34,8 @@ from PIL import Image
 
 from nvs.api.sessions import SessionStore
 from nvs.infill.composite import COMPOSITE_VERSION
-from nvs.infill.model import MODEL_REVISION
+from nvs.infill.model import MODEL_ID, MODEL_REVISION
+from nvs.infill.output import generation_info
 from nvs.infill.tiling import PLANNER_VERSION, PlanOptions, plan_crops
 from nvs.jobs.events import EventHub
 from nvs.jobs.scheduler import JobHandle, Priority, Scheduler
@@ -88,6 +89,15 @@ def result_key(session_id: str, R: list, t: list, view: dict, o: InfillOptions) 
         COMPOSITE_VERSION,
     ]
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+
+
+def _version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("nvs")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 class InfillCancelled(Exception):
@@ -341,7 +351,27 @@ class InfillService:
             await self._submit(
                 rec,
                 "infill_save",
-                {**common, "job_id": rec.id, "filled": filled, "comment": comment},
+                {
+                    **common,
+                    "job_id": rec.id,
+                    "filled": filled,
+                    "comment": comment,
+                    "f_scale": float((view or {}).get("f_scale", 1.0)),
+                    "info": generation_info(
+                        version=_version(),
+                        model=MODEL_ID,
+                        revision=MODEL_REVISION,
+                        seed=o.seed,
+                        steps=o.steps,
+                        strength=o.strength,
+                        guidance=o.guidance,
+                        prompt=o.prompt,
+                        pose={"R": R, "t": t, "view": view},
+                        plan={"crops": len(plan.crops), "warnings": plan.warnings},
+                        background_version=BACKGROUND_VERSION,
+                        f_scale=float((view or {}).get("f_scale", 1.0)),
+                    ),
+                },
             )
             ms["save"] = round((time.perf_counter() - t0) * 1000, 1)
             ms["total"] = round((time.perf_counter() - t_start) * 1000, 1)

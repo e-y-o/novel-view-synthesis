@@ -23,8 +23,9 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from nvs.infill.backends.base import InfillCancelled, InfillError, InfillOOM, InfillParams
-from nvs.infill.composite import CompositeOptions, paste_crop
+from nvs.infill.backends.base import InfillCancelled, InfillError, InfillOOM
+from nvs.infill.composite import CompositeOptions
+from nvs.infill.runner import cut_crop, run_plan  # noqa: F401  (cut_crop is re-exported for tests)
 from nvs.infill.tiling import Crop
 from nvs.worker.main import (
     _EOF,
@@ -156,23 +157,6 @@ def _crash(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     os._exit(23)  # test hook: simulates a segfault or a driver reset
 
 
-def cut_crop(image: np.ndarray, mask: np.ndarray, crop: Crop) -> tuple[np.ndarray, np.ndarray]:
-    """The crop the model sees: box + reflect padding, resized to ``crop.size`` (T04 semantics)."""
-    x0, y0, x1, y1 = crop.box
-    pl, pt, pr, pb = crop.pad
-    img = image[y0:y1, x0:x1]
-    m = mask[y0:y1, x0:x1]
-    if any((pl, pt, pr, pb)):
-        img = np.pad(img, ((pt, pb), (pl, pr), (0, 0)), mode="reflect")
-        m = np.pad(m, ((pt, pb), (pl, pr)), mode="constant")  # padding is never filled
-    if img.shape[0] != crop.size or img.shape[1] != crop.size:
-        img = np.asarray(Image.fromarray(img).resize((crop.size, crop.size), Image.Resampling.LANCZOS))
-        # any covered pixel of a block stays masked, so thin bands survive the downscale
-        m = np.asarray(Image.fromarray(m).resize((crop.size, crop.size), Image.Resampling.BOX))
-        m = np.where(m > 0, 255, 0).astype(np.uint8)
-    return np.ascontiguousarray(img), np.ascontiguousarray(m)
-
-
 def _save_png(arr: np.ndarray, path: Path) -> None:
     tmp = path.with_name(path.name + ".tmp")
     Image.fromarray(arr).save(tmp, format="PNG")
@@ -209,44 +193,30 @@ def _run_crops(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         backend = st.ensure_loaded(lambda stage, pct: ctx.progress(0.0, stage=stage, load=pct))
     except Exception as e:
         raise JobError("model_missing", f"the infill model could not be loaded: {e}") from e
-    done_s: list[float] = []
-    n = len(crops)
-    for k, crop in enumerate(crops):
-        ctx.check_cancel()
-        x0, y0, x1, y1 = crop.box
-        if not (mask[y0:y1, x0:x1] > 0).any():
-            continue  # an earlier, overlapping crop already filled everything here
-        c_rgb, c_mask = cut_crop(image, mask, crop)
-        params = InfillParams(**{**base, "crop_size": crop.size})
-        t0 = time.perf_counter()
 
-        def on_step(step: int, total: int, preview: Any, k: int = k, t0: float = t0) -> None:
-            avg = sum(done_s) / len(done_s) if done_s else spc
-            elapsed = time.perf_counter() - t0
-            this = max(avg - elapsed, 0.0) if step < total else 0.0
-            eta = this + avg * (n - k - 1)
-            ctx.progress(
-                100.0 * (k + step / total) / n,
-                stage="crop",
-                crop=k + 1,
-                crops=n,
-                step=step,
-                steps=total,
-                eta_s=round(eta, 1),
-            )
+    def on_progress(d: dict[str, Any]) -> None:
+        ctx.progress(d.pop("pct"), stage="crop", **d)
 
-        try:
-            out = backend.run(c_rgb, c_mask, params, on_step=on_step, cancel=lambda: ctx.cancelled)
-        except InfillCancelled:
-            raise JobCancelled from None
-        except InfillOOM as e:
-            raise JobError("gpu_oom", str(e)) from e
-        except InfillError as e:
-            raise JobError(e.code, str(e)) from e
-        paste_crop(image, mask, crop, out, options, fill_alpha=fill_alpha, inplace=True)
-        mask[y0:y1, x0:x1] = 0  # filled: later crops see it as context
-        done_s.append(time.perf_counter() - t0)
-        _save_png(image, work / "current.png")
+    try:
+        run = run_plan(
+            image,
+            mask,
+            crops,
+            backend,
+            base,
+            options,
+            spc,
+            on_progress=on_progress,
+            cancel=lambda: ctx.cancelled,
+            on_crop_done=lambda img: _save_png(img, work / "current.png"),
+        )
+    except InfillCancelled:
+        raise JobCancelled from None
+    except InfillOOM as e:
+        raise JobError("gpu_oom", str(e)) from e
+    except InfillError as e:
+        raise JobError(e.code, str(e)) from e
+    fill_alpha, done_s, n = run.fill_alpha, run.seconds_per_crop, len(crops)
     _save_png(image, work / "filled.png")
     _save_png(np.rint(fill_alpha * 255).astype(np.uint8), work / "fill_alpha.png")
     st.last_used = time.monotonic()
