@@ -16,6 +16,7 @@ from PIL import Image
 
 from nvs.infill.backends.base import InfillBackend, InfillCancelled, InfillParams
 from nvs.infill.composite import CompositeOptions, paste_crop
+from nvs.infill.preview import LatestSender, RateLimiter, encode_preview, preview_region
 from nvs.infill.tiling import Crop
 
 
@@ -54,29 +55,40 @@ def run_plan(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     cancel: Callable[[], bool] | None = None,
     on_crop_done: Callable[[np.ndarray], None] | None = None,
+    on_preview: Callable[[dict[str, Any]], None] | None = None,
+    limiter: RateLimiter | None = None,
 ) -> PlanRun:
     """Generate and paste every crop in order. ``on_progress`` gets
-    ``{pct, crop, crops, step, steps, eta_s}``; raises ``InfillCancelled`` between crops and steps."""
+    ``{pct, crop, crops, step, steps, eta_s}``; raises ``InfillCancelled`` between crops and steps.
+
+    ``on_preview`` gets the same fields plus ``preview: {box, jpeg_b64}`` for the backend's latent previews, placed at
+    the crop's box (scaled crops and padding handled), at most 5 per second. It is called from a sender thread through a
+    one-slot mailbox: a slow consumer drops previews and never delays a denoising step. Previews are not composited."""
     run = PlanRun(np.zeros(mask.shape, np.float32))
     n = len(crops)
-    for k, crop in enumerate(crops):
-        if cancel is not None and cancel():
-            raise InfillCancelled
-        x0, y0, x1, y1 = crop.box
-        if not (mask[y0:y1, x0:x1] > 0).any():
-            continue  # an earlier, overlapping crop already filled everything here
-        c_rgb, c_mask = cut_crop(image, mask, crop)
-        params = InfillParams(**{**base_params, "crop_size": crop.size})
-        t0 = time.perf_counter()
+    limiter = limiter or RateLimiter()
+    sender = LatestSender(on_preview) if on_preview is not None else None
+    ok = False
+    try:
+        for k, crop in enumerate(crops):
+            if cancel is not None and cancel():
+                raise InfillCancelled
+            x0, y0, x1, y1 = crop.box
+            if not (mask[y0:y1, x0:x1] > 0).any():
+                continue  # an earlier, overlapping crop already filled everything here
+            c_rgb, c_mask = cut_crop(image, mask, crop)
+            params = InfillParams(**{**base_params, "crop_size": crop.size})
+            t0 = time.perf_counter()
 
-        def on_step(step: int, total: int, preview: Any, k: int = k, t0: float = t0) -> None:
-            if on_progress is None:
-                return
-            done = run.seconds_per_crop
-            avg = sum(done) / len(done) if done else seconds_per_crop
-            this = max(avg - (time.perf_counter() - t0), 0.0) if step < total else 0.0
-            on_progress(
-                {
+            def on_step(
+                step: int, total: int, preview: Any, k: int = k, t0: float = t0, crop: Crop = crop
+            ) -> None:
+                if on_progress is None and sender is None:
+                    return
+                done = run.seconds_per_crop
+                avg = sum(done) / len(done) if done else seconds_per_crop
+                this = max(avg - (time.perf_counter() - t0), 0.0) if step < total else 0.0
+                info = {
                     "pct": 100.0 * (k + step / total) / n,
                     "crop": k + 1,
                     "crops": n,
@@ -84,12 +96,21 @@ def run_plan(
                     "steps": total,
                     "eta_s": round(this + avg * (n - k - 1), 1),
                 }
-            )
+                if on_progress is not None:
+                    on_progress(dict(info))  # the callback may modify its copy
+                if sender is not None and preview is not None and limiter.allow(force=step == total):
+                    region, box = preview_region(preview.rgb, crop)
+                    if region.size:
+                        sender.put({**info, "preview": encode_preview(region, box)})
 
-        out = backend.run(c_rgb, c_mask, params, on_step=on_step, cancel=cancel)
-        paste_crop(image, mask, crop, out, options, fill_alpha=run.fill_alpha, inplace=True)
-        mask[y0:y1, x0:x1] = 0
-        run.seconds_per_crop.append(time.perf_counter() - t0)
-        if on_crop_done is not None:
-            on_crop_done(image)
+            out = backend.run(c_rgb, c_mask, params, on_step=on_step, cancel=cancel)
+            paste_crop(image, mask, crop, out, options, fill_alpha=run.fill_alpha, inplace=True)
+            mask[y0:y1, x0:x1] = 0
+            run.seconds_per_crop.append(time.perf_counter() - t0)
+            if on_crop_done is not None:
+                on_crop_done(image)
+        ok = True
+    finally:
+        if sender is not None:
+            sender.close(flush=ok)
     return run

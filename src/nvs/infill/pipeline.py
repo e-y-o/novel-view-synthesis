@@ -59,6 +59,7 @@ class InfillOptions:
     strength: float = 0.9999
     guidance: float = 7.5
     crop_max: int = 1024
+    preview: bool = True  # live latent previews; does not change the result, so it is not in the cache key
 
 
 def clean_prompt(text: str) -> str:
@@ -288,6 +289,9 @@ class InfillService:
                 rec, "infill_compose", {**common, "R": R, "t": t, "view": view, "dilate": MASK_DILATE_PX}
             )
             ms["compose"] = round((time.perf_counter() - t0) * 1000, 1)
+            # the stand-in is available to the UI from now on (the save step writes the same file again)
+            await asyncio.to_thread(self._publish_standin, rec, work)
+            size = [comp.get("width"), comp.get("height")]
             # 2. plan -------------------------------------------------------------------------------
             self._progress(rec, "plan", pct=10.0)
             t0 = time.perf_counter()
@@ -300,7 +304,14 @@ class InfillService:
                 "mask_fraction": comp.get("mask_fraction"),
             }
             self._progress(
-                rec, "plan", pct=12.0, crops=len(plan.crops), warnings=plan.warnings, est_s=plan.est_seconds
+                rec,
+                "plan",
+                pct=12.0,
+                crops=len(plan.crops),
+                warnings=plan.warnings,
+                est_s=plan.est_seconds,
+                size=size,
+                fill_url=self._urls(rec.session, rec.id)["fill_url"],
             )
             if plan.refused:
                 raise InfillFailed(plan.refused, "too much of the picture is missing to invent it; move less")
@@ -329,6 +340,7 @@ class InfillService:
                             "steps": o.steps,
                             "strength": o.strength,
                             "guidance": o.guidance,
+                            "preview_every": 4 if o.preview else 0,
                         },
                         "seconds_per_crop": self.seconds_per_crop,
                     },
@@ -399,6 +411,16 @@ class InfillService:
             self._active.pop(rec.key, None)
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
+
+    def _publish_standin(self, rec: JobRecord, work: Path) -> None:
+        d = self._results(rec.session)
+        d.mkdir(exist_ok=True)
+        tmp = d / f"tmp-{os.getpid()}-{rec.id}.fill.png"
+        try:
+            shutil.copyfile(work / "fill.png", tmp)
+            os.replace(tmp, d / f"{rec.id}.fill.png")
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _plan(self, work: Path, o: InfillOptions):
         mask = np.array(Image.open(work / "mask.png").convert("L"))

@@ -24,6 +24,7 @@ class InfillOptionsBody(BaseModel):
     strength: float = Field(default=0.9999, ge=0.5, le=1.0)
     guidance: float = Field(default=7.5, ge=1.0, le=12.0)
     crop_max: Literal[1024, 1280, 1536] = 1024
+    preview: bool = True  # live preview of the crop while it forms
 
     @field_validator("prompt")
     @classmethod
@@ -75,7 +76,7 @@ def make_infill_router(store: SessionStore, service: InfillService, stub: bool) 
             body.R,
             body.t,
             _view_payload(body.view),
-            InfillOptions(o.tier, o.prompt, o.seed, o.steps, o.strength, o.guidance, o.crop_max),
+            InfillOptions(o.tier, o.prompt, o.seed, o.steps, o.strength, o.guidance, o.crop_max, o.preview),
             body.orbit.model_dump() if body.orbit else None,
         )
         return {"job_id": rec.id, "cached": rec.cached, "seed": rec.seed}
