@@ -1,12 +1,45 @@
 /** WebSocket event stream (`/api/events`, `/api/sessions/<id>/events`) with automatic reconnect. */
 
 export type ServerEvent =
-  | { type: "status"; worker: "starting" | "ready" | "error"; detail: string }
+  | {
+      type: "status";
+      worker: "starting" | "ready" | "error";
+      detail: string;
+      /** Infill worker: `off` (idle exit or not started), `starting`, `ready` (model resident), `busy`. */
+      infill?: "off" | "starting" | "ready" | "busy";
+    }
   | { type: "analyze.progress"; session: string; phase: string; pct: number }
   | { type: "ready"; session: string }
   | { type: "background.ready"; session: string }
   | { type: "background.failed"; session: string; code: string }
-  | { type: "error"; session?: string; code: string; message: string };
+  | { type: "infill.queued"; session: string; job: string }
+  | {
+      type: "infill.progress";
+      session: string;
+      job: string;
+      stage: "compose" | "plan" | "load_model" | "crop" | "save";
+      pct?: number;
+      crop?: number;
+      crops?: number;
+      step?: number;
+      steps?: number;
+      eta_s?: number;
+      est_s?: number;
+      warnings?: string[];
+      preview?: { box: [number, number, number, number]; jpeg_b64: string };
+    }
+  | {
+      type: "infill.done";
+      session: string;
+      job: string;
+      url: string;
+      fill_url: string;
+      mask_url: string;
+      ms: Record<string, number | number[]>;
+      seed?: number;
+    }
+  | { type: "infill.cancelled"; session: string; job: string }
+  | { type: "error"; session?: string; job?: string; code: string; message: string };
 
 export interface EventsOptions {
   onEvent: (event: ServerEvent) => void;

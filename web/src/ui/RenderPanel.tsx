@@ -10,6 +10,7 @@ import {
   showResult,
   startRender,
 } from "../state/render";
+import { generating } from "../state/infill";
 import type { CameraController } from "../camera";
 import { viewParams } from "../state/viewParams";
 
@@ -34,7 +35,7 @@ export function RenderPanel({ sessionId, filename, controller, pose }: Props) {
   const s = renderState.value;
   const options = renderOptions.value;
   const running = s.status === "running";
-  const ready = sessionId !== null && controller !== null;
+  const ready = sessionId !== null && controller !== null && !generating.value;
   const out = s.outcome;
   const stale = out && pose ? isStale(out.key, poseKey(pose, options, viewParams.value)) : false;
 

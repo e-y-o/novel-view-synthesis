@@ -736,3 +736,73 @@ a.btn {
   display: grid;
   gap: var(--space-2);
 }
+
+/* ---- Generate (M4/T11) */
+.generate .row.between {
+  justify-content: space-between;
+  align-items: center;
+}
+.chip {
+  font-size: 0.75rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border, #555);
+}
+.chip.infill-ready {
+  border-color: #3a9;
+}
+.chip.infill-busy {
+  border-color: #e90;
+}
+.estimate.warn {
+  color: #c80;
+}
+.estimate.bad {
+  color: #d44;
+}
+.btn.amber {
+  border-color: #c80;
+}
+.btn.danger {
+  border-color: #d44;
+}
+.generate .warnings {
+  margin: 0.25rem 0;
+  padding-left: 1.1rem;
+}
+.generate .advanced {
+  margin-top: 0.5rem;
+}
+.gen-card {
+  display: grid;
+  gap: 0.35rem;
+}
+.gen-card .bar {
+  height: 8px;
+  background: rgba(128, 128, 128, 0.3);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.gen-card .bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent, #4a8);
+  transition: width 0.2s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gen-card .bar span {
+    transition: none;
+  }
+}
+.badge.info {
+  background: rgba(60, 130, 220, 0.2);
+}
+.btn.link {
+  background: none;
+  border: none;
+  text-decoration: underline;
+  padding: 0;
+}
+.viewport-canvas[inert] {
+  cursor: progress;
+}

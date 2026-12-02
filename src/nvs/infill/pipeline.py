@@ -205,6 +205,51 @@ class InfillService:
         rec._task = asyncio.get_running_loop().create_task(self._run(rec, R, t, view, options, orbit))
         return rec
 
+    async def dry_run(
+        self, session: str, R: list, t: list, view: dict, options: InfillOptions
+    ) -> dict[str, Any]:
+        """Compose the mask and plan the crops without running the model (the UI estimate).
+
+        Coalesced per session (a newer request supersedes a queued one) and cheap: one compose at source size."""
+        sdir = self.store.session_dir(session)
+        if sdir is None:
+            raise InfillFailed("not_found", "the session is gone")
+        work = sdir / "work" / f"dry-{uuid.uuid4().hex}"
+        try:
+            handle = self.scheduler.submit(
+                "infill_compose",
+                {
+                    "session": session,
+                    "session_dir": str(sdir),
+                    "cache_dir": str(self.cache_dir),
+                    "original": str(self.store.original_path(session)),
+                    "work_dir": str(work),
+                    "R": R,
+                    "t": t,
+                    "view": view,
+                    "dilate": MASK_DILATE_PX,
+                },
+                priority=Priority.RENDER,
+                session=session,
+                coalesce_key=f"dry:{session}",
+                timeout=60.0,
+            )
+            out = await handle.result()
+            if out.status == "superseded":
+                raise InfillFailed("superseded", "a newer estimate replaced this one")
+            if not out.ok:
+                err = out.error or {"code": "infill_failed", "message": "the estimate failed"}
+                raise InfillFailed(err.get("code", "infill_failed"), err.get("message", ""))
+            plan = await asyncio.to_thread(self._plan, work, options)
+            return {
+                "plan": {"crops": [asdict(c) for c in plan.crops], "refused": plan.refused},
+                "warnings": plan.warnings,
+                "est_seconds": plan.est_seconds if plan.crops else 0.0,
+                "mask_fraction": out.data.get("mask_fraction"),
+            }
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
     def cancel(self, job_id: str) -> bool:
         rec = self.jobs.get(job_id)
         if rec is None:

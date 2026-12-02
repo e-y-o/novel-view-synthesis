@@ -9,6 +9,8 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: "P / Alt + double-click", action: "Pick the pivot" },
   { keys: "H", action: "Show or hide the holes overlay" },
   { keys: "Enter", action: "Render at full resolution" },
+  { keys: "G", action: "Generate: fill the missing areas" },
+  { keys: "Esc", action: "Cancel a running generation" },
   { keys: "Space (hold)", action: "Compare with the last render" },
   { keys: "Home (on a slider)", action: "Reset the slider" },
   { keys: "?", action: "This list" },
