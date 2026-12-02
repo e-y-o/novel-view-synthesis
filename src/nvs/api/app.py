@@ -19,10 +19,12 @@ from nvs.api.cachestats import cache_stats, clear_cache, has_entry
 from nvs.api.config import ServerConfig
 from nvs.api.errors import ApiError
 from nvs.api.routes_events import make_events_router
+from nvs.api.routes_infill import make_infill_router
 from nvs.api.routes_render import make_render_router
 from nvs.api.routes_sessions import make_sessions_router
 from nvs.api.security import SecurityMiddleware
 from nvs.api.sessions import Session, SessionStore
+from nvs.infill.pipeline import InfillService
 from nvs.jobs.events import EventHub
 from nvs.jobs.scheduler import Scheduler
 from nvs.worker.client import WorkerClient
@@ -62,6 +64,7 @@ def make_infill_worker(config: ServerConfig) -> WorkerClient:
         stub=config.stub,
         idle_seconds=config.infill_idle_minutes * 60,
         model=config.infill_model,
+        step_delay_s=config.infill_stub_delay_s,
     )
     return WorkerClient(cfg, target=infill_worker_main, name="nvs-infill", auto_restart=False)
 
@@ -88,6 +91,7 @@ def create_app(
         store, scheduler, hub, config.data_dir / "cache", cache_max_bytes=config.cache_max_bytes
     )
     cache_dir = config.data_dir / "cache"
+    infill_service = InfillService(store, scheduler, hub, cache_dir)
     worker.add_status_listener(lambda s: hub.publish(status_message(s, scheduler.infill_state())))
     if infill_worker is not None:
         infill_worker.add_status_listener(
@@ -104,6 +108,7 @@ def create_app(
         finally:
             hub.close()  # WebSocket handlers finish and close their sockets
             await analysis.close()
+            await infill_service.close()
             await scheduler.close()
             if infill_worker is not None:
                 await infill_worker.stop()
@@ -117,6 +122,7 @@ def create_app(
     app.state.worker = worker
     app.state.scheduler = scheduler
     app.state.analysis = analysis
+    app.state.infill = infill_service
 
     @app.exception_handler(HTTPException)
     async def _http_error(_: Request, exc: HTTPException) -> JSONResponse:
@@ -154,6 +160,8 @@ def create_app(
         make_events_router(hub, store, scheduler, lambda: cache_stats(cache_dir, config.cache_max_bytes))
     )
     app.include_router(make_render_router(store, scheduler, cache_dir, analysis.recover_depth))
+    if infill_worker is not None:
+        app.include_router(make_infill_router(store, infill_service, config.stub))
 
     @app.delete("/api/cache", status_code=200)
     async def clear_depth_cache() -> dict:
