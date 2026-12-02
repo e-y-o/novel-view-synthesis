@@ -113,6 +113,32 @@ const BY_CODE: Record<string, ErrorInfo> = {
       "This browser cannot run the 3D preview (WebGL 2 or 16-bit float textures are missing). Try a current Chrome, Edge, Firefox or Safari with hardware acceleration on.",
     action: "none",
   },
+  model_missing: {
+    title: "The generator is not downloaded",
+    message: "Run `uv sync --group infill` and `uv run nvs fetch-model infill`, then try again.",
+    action: "none",
+  },
+  gpu_oom_infill: {
+    title: "Out of GPU memory",
+    message:
+      "Try a smaller crop size (Advanced) or a smaller move, and close other GPU applications.",
+    action: "retry",
+  },
+  infill_failed: {
+    title: "Generation failed",
+    message: "The generator stopped. Try again; if it repeats, try another seed or a smaller move.",
+    action: "retry",
+  },
+  holes_too_large: {
+    title: "Too much would have to be invented",
+    message: "Make a smaller move so less of the picture is missing.",
+    action: "none",
+  },
+  busy_infill: {
+    title: "Generating right now",
+    message: "Wait for the current generation to finish.",
+    action: "retry",
+  },
   network: {
     title: "Cannot reach the server",
     message: "Check that `nvs serve` is still running, then retry.",

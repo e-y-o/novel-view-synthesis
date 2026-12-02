@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field, field_validator
 
 from nvs.api.errors import ApiError
 from nvs.api.routes_render import PoseBody, _view_payload
 from nvs.api.sessions import SessionStore
-from nvs.infill.pipeline import InfillOptions, InfillService, clean_prompt
+from nvs.infill.pipeline import InfillFailed, InfillOptions, InfillService, clean_prompt
 from nvs.preview.layout import background_state
 
 
@@ -57,7 +57,7 @@ def make_infill_router(store: SessionStore, service: InfillService, stub: bool) 
             )
 
     @router.post("/api/sessions/{session_id}/infill", status_code=202)
-    async def start(session_id: str, body: InfillBody) -> dict:
+    async def start(session_id: str, body: InfillBody, response: Response, dry_run: int = 0) -> dict:
         session = store.get(session_id)
         if session is None:
             raise ApiError(404, "not_found", "no such session")
@@ -69,14 +69,22 @@ def make_infill_router(store: SessionStore, service: InfillService, stub: bool) 
                 "background_missing",
                 "this photo has no background layer yet; request it with POST /api/sessions/<id>/background",
             )
-        check_available()
         o = body.options
+        opts = InfillOptions(o.tier, o.prompt, o.seed, o.steps, o.strength, o.guidance, o.crop_max, o.preview)
+        if dry_run:  # the estimate needs no model: it is available even before the weights are downloaded
+            response.status_code = 200  # an estimate, not a queued job
+            try:
+                return await service.dry_run(session_id, body.R, body.t, _view_payload(body.view), opts)
+            except InfillFailed as e:
+                status = 409 if e.code in ("superseded", "not_ready", "depth_missing") else 500
+                raise ApiError(status, e.code, e.message) from e
+        check_available()
         rec = service.start(
             session_id,
             body.R,
             body.t,
             _view_payload(body.view),
-            InfillOptions(o.tier, o.prompt, o.seed, o.steps, o.strength, o.guidance, o.crop_max, o.preview),
+            opts,
             body.orbit.model_dump() if body.orbit else None,
         )
         return {"job_id": rec.id, "cached": rec.cached, "seed": rec.seed}

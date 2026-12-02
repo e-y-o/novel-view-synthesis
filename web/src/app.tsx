@@ -27,6 +27,7 @@ import { ResultOverlay } from "./ui/ResultOverlay";
 import { Help } from "./ui/Help";
 import { Viewport, controllerSignal, pickModeSignal, poseSignal } from "./ui/Viewport";
 import { resetRender } from "./state/render";
+import { resetInfill } from "./state/infill";
 import { firstImageFile, parseHash } from "./ui/helpers";
 
 function applyHash(): void {
@@ -73,6 +74,7 @@ export function App() {
   // a result belongs to one session
   useEffect(() => {
     resetRender();
+    resetInfill();
   }, [v.id]);
 
   const choose = (): void => {
@@ -139,6 +141,7 @@ export function App() {
               quality={meshQuality.value}
               onQuality={(q) => (meshQuality.value = q)}
               f35={v.meta?.exif?.f35 ?? null}
+              backgroundReady={Boolean(v.meta?.background)}
             />
           ) : (
             <aside class="panel" aria-label="Controls">

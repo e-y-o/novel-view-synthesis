@@ -192,6 +192,19 @@ def test_cache_hit_returns_same_job_and_done_event(client, sid):
     wait_job(client, other["job_id"])
 
 
+def test_dry_run_returns_plan_without_a_job_or_leftovers(client, sid):
+    r = client.post(f"/api/sessions/{sid}/infill?dry_run=1", json={**pose(6.0), "options": {}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["plan"]["crops"] and body["est_seconds"] > 0 and body["mask_fraction"] > 0
+    assert isinstance(body["warnings"], list) and "job_id" not in body
+    assert work_dirs(client, sid) == []
+    still = client.post(f"/api/sessions/{sid}/infill?dry_run=1", json={**pose(0.0), "options": {}}).json()
+    assert still["plan"]["crops"] == [] and still["est_seconds"] == 0  # no move, nothing to invent
+    bad = client.post(f"/api/sessions/{sid}/infill?dry_run=1", json={**pose(), "options": {"steps": 3}})
+    assert bad.status_code == 422
+
+
 def test_two_identical_posts_share_one_job(client, sid):
     a = start(client, sid, yaw=3.0, seed=21, steps=40)
     b = start(client, sid, yaw=3.0, seed=21, steps=40)
