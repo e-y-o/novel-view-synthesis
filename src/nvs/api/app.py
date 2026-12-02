@@ -53,8 +53,24 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
 
 
-def status_message(status: WorkerStatus) -> dict:
-    return {"type": "status", "worker": status.state, "detail": status.detail}
+def make_infill_worker(config: ServerConfig) -> WorkerClient:
+    """The infill worker client. It is NOT started here: the scheduler starts it on the first infill job."""
+    from nvs.infill.worker import InfillWorkerConfig, infill_worker_main
+
+    cfg = InfillWorkerConfig(
+        sessions_root=str(config.data_dir / "sessions"),
+        stub=config.stub,
+        idle_seconds=config.infill_idle_minutes * 60,
+        model=config.infill_model,
+    )
+    return WorkerClient(cfg, target=infill_worker_main, name="nvs-infill", auto_restart=False)
+
+
+def status_message(status: WorkerStatus, infill: str | None = None) -> dict:
+    msg = {"type": "status", "worker": status.state, "detail": status.detail}
+    if infill is not None:
+        msg["infill"] = infill
+    return msg
 
 
 def create_app(
@@ -66,12 +82,17 @@ def create_app(
     store = SessionStore(config.data_dir / "sessions")
     hub = EventHub()
     worker = worker or WorkerClient(WorkerConfig(stub=config.stub, preload_depth=config.preload_depth))
-    scheduler = Scheduler(worker)
+    infill_worker = make_infill_worker(config) if config.infill else None
+    scheduler = Scheduler(worker, infill_worker=infill_worker)
     analysis = AnalysisService(
         store, scheduler, hub, config.data_dir / "cache", cache_max_bytes=config.cache_max_bytes
     )
     cache_dir = config.data_dir / "cache"
-    worker.add_status_listener(lambda s: hub.publish(status_message(s)))
+    worker.add_status_listener(lambda s: hub.publish(status_message(s, scheduler.infill_state())))
+    if infill_worker is not None:
+        infill_worker.add_status_listener(
+            lambda _s: hub.publish(status_message(worker.status, scheduler.infill_state()))
+        )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -84,6 +105,8 @@ def create_app(
             hub.close()  # WebSocket handlers finish and close their sockets
             await analysis.close()
             await scheduler.close()
+            if infill_worker is not None:
+                await infill_worker.stop()
             if config.start_worker:
                 await worker.stop()
 

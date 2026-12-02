@@ -139,6 +139,34 @@ class SessionGpuCache:
 CACHE = SessionGpuCache()
 
 
+def _vram_gib() -> dict[str, float]:
+    if not torch.cuda.is_available():
+        return {"free": 0.0, "total": 0.0, "allocated": 0.0, "reserved": 0.0}
+    free, total = torch.cuda.mem_get_info()
+    return {
+        "free": round(free / 2**30, 3),
+        "total": round(total / 2**30, 3),
+        "allocated": round(torch.cuda.memory_allocated() / 2**30, 3),
+        "reserved": round(torch.cuda.memory_reserved() / 2**30, 3),
+    }
+
+
+@handler("release_gpu_cache")
+def _release_gpu_cache(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    """Residency hook (M4/T07): drop the GPU session caches so SDXL has real headroom (depth stays loaded).
+    The next coverage request re-uploads lazily."""
+    before = _vram_gib()
+    CACHE.clear()
+    if not ctx.state.config.stub and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return {"before": before, "after": _vram_gib()}
+
+
+@handler("gpu_free")
+def _gpu_free(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    return _vram_gib()
+
+
 # ------------------------------------------------------------------------------------------------ helpers
 def _device(ctx: JobContext) -> str:
     return "cpu" if ctx.state.config.stub else "cuda"
