@@ -17,7 +17,17 @@ from typing import Any
 
 Event = dict[str, Any]
 DROPPABLE = frozenset({"analyze.progress"})
-REMEMBERED = frozenset({"analyze.progress", "ready", "error"})  # per session: only the latest of these
+REMEMBERED = frozenset(  # per session and family: only the latest of these (main flow, infill flow)
+    {
+        "analyze.progress",
+        "ready",
+        "error",
+        "infill.queued",
+        "infill.progress",
+        "infill.done",
+        "infill.cancelled",
+    }
+)
 DEFAULT_MAX_QUEUE = 256
 
 
@@ -82,7 +92,7 @@ class EventHub:
         self.max_queue = max_queue
         self._subs: set[Subscription] = set()
         self._status: Event | None = None
-        self._state: dict[str, Event] = {}
+        self._state: dict[tuple[str, str], Event] = {}
         self._closed = False
 
     def publish(self, event: Event, session: str | None = None) -> None:
@@ -93,7 +103,8 @@ class EventHub:
         if kind == "status":
             self._status = event
         elif session is not None and kind in REMEMBERED:
-            self._state[session] = event
+            family = "infill" if (kind.startswith("infill.") or event.get("job")) else "main"
+            self._state[(session, family)] = event
         for sub in list(self._subs):
             if sub.session is None or kind == "status" or sub.session == session:
                 sub._push(event)
@@ -102,8 +113,10 @@ class EventHub:
         sub = Subscription(self, session, self.max_queue)
         if self._status is not None:
             sub._push(self._status)
-        if session is not None and session in self._state:
-            sub._push(self._state[session])
+        if session is not None:
+            for family in ("main", "infill"):
+                if (session, family) in self._state:
+                    sub._push(self._state[(session, family)])
         if self._closed:
             sub.close()
         else:
@@ -111,7 +124,8 @@ class EventHub:
         return sub
 
     def forget(self, session: str) -> None:
-        self._state.pop(session, None)
+        for family in ("main", "infill"):
+            self._state.pop((session, family), None)
 
     def _remove(self, sub: Subscription) -> None:
         self._subs.discard(sub)
