@@ -177,6 +177,9 @@ class WorkerClient:
 
     async def restart(self) -> None:
         """Replace the worker (also after it was given up on). Resets the failure count."""
+        self._loop = (
+            asyncio.get_running_loop()
+        )  # a never-started client (lazy infill worker) can be restarted
         if self._restart_task is not None:
             self._restart_task.cancel()
             self._restart_task = None

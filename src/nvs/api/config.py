@@ -31,6 +31,9 @@ class ServerConfig:
     preload_depth: bool = True
     open_browser: bool = False
     dev: bool = False  # also accept the Vite dev-server origin
+    infill: bool = True  # the infill worker exists (it starts lazily, on the first infill job)
+    infill_idle_minutes: float = 10.0  # the infill worker unloads and exits after this long idle
+    infill_model: str | None = None  # path or id; default is the pinned model
     start_worker: bool = True  # spawn the GPU worker with the app (tests turn this off)
     web_dist: Path | None = None  # built frontend; default <repo>/web/dist
 
