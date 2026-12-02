@@ -69,6 +69,7 @@ select = ["E", "F", "I", "UP", "B"]
 "src/nvs/core/depthmap.py" = ["E501"]  # docstring
 "src/nvs/core/view.py" = ["E501"]  # docstring
 "tests/test_bglayer*.py" = ["E501"]
+"src/nvs/infill/*.py" = ["E501"]  # docstrings
 "tests/test_virtual_fov.py" = ["E501"]
 "tests/test_resilience.py" = ["E501"]
 "tests/golden/*.py" = ["E501"]
