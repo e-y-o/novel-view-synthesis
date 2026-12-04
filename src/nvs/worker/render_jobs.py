@@ -162,6 +162,19 @@ def _release_gpu_cache(ctx: JobContext, payload: dict[str, Any]) -> dict[str, An
     return {"before": before, "after": _vram_gib()}
 
 
+@handler("release_depth_model")
+def _release_depth_model(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    """Rung 4 of the infill OOM ladder: drop the depth model too (it reloads lazily on the next job)."""
+    CACHE.clear()
+    backend = ctx.state.backend
+    if backend is not None:
+        backend.unload()
+        ctx.state.backend = None
+    if not ctx.state.config.stub and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return _vram_gib()
+
+
 @handler("gpu_free")
 def _gpu_free(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     return _vram_gib()

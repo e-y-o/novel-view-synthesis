@@ -36,6 +36,8 @@ export interface Progress {
   pct: number;
   /** Smoothed remaining seconds, `null` until known. */
   etaS: number | null;
+  /** "retrying with lower memory use" / "freeing GPU memory", until the next step arrives. */
+  note?: string;
 }
 
 export interface GenState {
@@ -118,7 +120,7 @@ export function smoothEta(prev: number | null, next: number, alpha = 0.3): numbe
   return prev === null ? next : prev + alpha * (next - prev);
 }
 
-export function stageLabel(p: Progress): string {
+function baseLabel(p: Progress): string {
   switch (p.stage) {
     case "compose":
       return "Composing the view";
@@ -133,6 +135,10 @@ export function stageLabel(p: Progress): string {
     default:
       return "Waiting for the GPU";
   }
+}
+
+export function stageLabel(p: Progress): string {
+  return p.note ? `${baseLabel(p)} · ${p.note}` : baseLabel(p);
 }
 
 /** A random seed, 0 to 2^32 - 1. */
@@ -192,6 +198,7 @@ export function handleInfillEvent(e: ServerEvent, id: string): void {
         steps: e.steps ?? p.steps,
         pct: typeof e.pct === "number" ? Math.max(p.pct, e.pct) : p.pct,
         etaS: eta,
+        note: e.note,
       },
     };
   } else if (e.type === "infill.done") {

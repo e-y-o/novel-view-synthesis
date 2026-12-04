@@ -34,6 +34,7 @@ from PIL import Image
 
 from nvs.api.sessions import SessionStore
 from nvs.infill.composite import COMPOSITE_VERSION
+from nvs.infill.ladder import seconds_for
 from nvs.infill.model import MODEL_ID, MODEL_REVISION
 from nvs.infill.output import generation_info
 from nvs.infill.tiling import PLANNER_VERSION, PlanOptions, plan_crops
@@ -394,7 +395,10 @@ class InfillService:
                 ms["crops"] = run.get("ms_per_crop", [])
                 ms["generate"] = round((time.perf_counter() - t0) * 1000, 1)
                 if run.get("ms_per_crop"):
-                    done = [m / 1000 for m in run["ms_per_crop"]]
+                    done = [
+                        m / 1000 / seconds_for(c.size, 1.0)  # normalised to a 1024 px crop
+                        for m, c in zip(run["ms_per_crop"], plan.crops, strict=False)
+                    ]
                     self.seconds_per_crop = 0.5 * self.seconds_per_crop + 0.5 * (sum(done) / len(done))
                 filled = "filled.png"
             else:  # nothing to generate: the stand-in is the result, through the same output path
@@ -471,7 +475,10 @@ class InfillService:
         mask = np.array(Image.open(work / "mask.png").convert("L"))
         classes_path = work / "classes.png"
         classes = np.array(Image.open(classes_path)) if classes_path.is_file() else None
-        return plan_crops(mask, PlanOptions(crop_max=o.crop_max), self.seconds_per_crop, classes)
+        plan = plan_crops(mask, PlanOptions(crop_max=o.crop_max), self.seconds_per_crop, classes)
+        # self.seconds_per_crop tracks 1024 px crops; larger ones take proportionally longer (T13 table)
+        plan.est_seconds = sum(seconds_for(c.size, self.seconds_per_crop) for c in plan.crops)
+        return plan
 
     def _evict(self, session: str, keep: str) -> None:
         d = self._results(session)

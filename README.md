@@ -96,6 +96,22 @@ The output carries the source EXIF (orientation 1, new pixel size, no thumbnail,
 and an XMP record in the `nvs:` namespace with the model, revision, seed, steps, strength, guidance, prompt, pose,
 crop plan and layer version. No local paths are written.
 
+### Generation limits
+
+Measured on an RTX 5070 Ti (16 GiB), SDXL inpaint fp16 with CPU offload and VAE tiling, with the depth model
+resident (`scripts/bench_infill_memory.py`); 20 steps:
+
+| Crop | Time | Device memory peak | Headroom to 15.25 GiB |
+|---|---|---|---|
+| 1024 | 7.2 s | 11.1 GiB | 4.1 GiB |
+| 1280 | 10.4 s | 11.5 GiB | 3.8 GiB |
+| 1536 | 14.4 s | 11.8 GiB | 3.4 GiB |
+
+Without VAE tiling 1536 reaches 15.0 GiB, so tiling is always on. When the GPU runs out of memory (other programs use
+it too), each crop walks a ladder: clean up and retry, switch to attention slicing, run a smaller crop size, then the
+server unloads the depth model and tries the job once more, and only then reports `gpu_oom`. Before starting, the free
+device memory is checked. The 92 % cap is never raised; workers set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+
 ## Web app
 
 ```powershell

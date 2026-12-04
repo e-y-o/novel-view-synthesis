@@ -24,6 +24,8 @@ export type ServerEvent =
       step?: number;
       steps?: number;
       eta_s?: number;
+      /** Set while the out-of-memory ladder or the pre-flight check does something. */
+      note?: string;
       est_s?: number;
       warnings?: string[];
       preview?: { box: [number, number, number, number]; jpeg_b64: string };

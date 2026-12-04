@@ -16,6 +16,7 @@ from PIL import Image
 
 from nvs.infill.backends.base import InfillBackend, InfillCancelled, InfillParams
 from nvs.infill.composite import CompositeOptions, paste_crop
+from nvs.infill.ladder import Ladder
 from nvs.infill.preview import LatestSender, RateLimiter, encode_preview, preview_region
 from nvs.infill.tiling import Crop
 
@@ -57,6 +58,7 @@ def run_plan(
     on_crop_done: Callable[[np.ndarray], None] | None = None,
     on_preview: Callable[[dict[str, Any]], None] | None = None,
     limiter: RateLimiter | None = None,
+    ladder: Ladder | None = None,
 ) -> PlanRun:
     """Generate and paste every crop in order. ``on_progress`` gets
     ``{pct, crop, crops, step, steps, eta_s}``; raises ``InfillCancelled`` between crops and steps.
@@ -68,6 +70,9 @@ def run_plan(
     n = len(crops)
     limiter = limiter or RateLimiter()
     sender = LatestSender(on_preview) if on_preview is not None else None
+    ladder = ladder or Ladder(
+        getattr(backend, "reclaim", lambda: None), getattr(backend, "set_low_memory", lambda on: None)
+    )
     ok = False
     try:
         for k, crop in enumerate(crops):
@@ -76,8 +81,6 @@ def run_plan(
             x0, y0, x1, y1 = crop.box
             if not (mask[y0:y1, x0:x1] > 0).any():
                 continue  # an earlier, overlapping crop already filled everything here
-            c_rgb, c_mask = cut_crop(image, mask, crop)
-            params = InfillParams(**{**base_params, "crop_size": crop.size})
             t0 = time.perf_counter()
 
             def on_step(
@@ -103,14 +106,20 @@ def run_plan(
                     if region.size:
                         sender.put({**info, "preview": encode_preview(region, box)})
 
-            out = backend.run(c_rgb, c_mask, params, on_step=on_step, cancel=cancel)
-            paste_crop(image, mask, crop, out, options, fill_alpha=run.fill_alpha, inplace=True)
+            def attempt(c: Crop, on_step=on_step) -> np.ndarray:
+                c_rgb, c_mask = cut_crop(image, mask, c)
+                params = InfillParams(**{**base_params, "crop_size": c.size})
+                return backend.run(c_rgb, c_mask, params, on_step=on_step, cancel=cancel)
+
+            out, used = ladder.run(attempt, crop)
+            paste_crop(image, mask, used, out, options, fill_alpha=run.fill_alpha, inplace=True)
             mask[y0:y1, x0:x1] = 0
             run.seconds_per_crop.append(time.perf_counter() - t0)
             if on_crop_done is not None:
                 on_crop_done(image)
         ok = True
     finally:
+        ladder.close()
         if sender is not None:
             sender.close(flush=ok)
     return run

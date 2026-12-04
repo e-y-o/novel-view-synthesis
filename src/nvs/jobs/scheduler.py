@@ -19,6 +19,8 @@ Behaviour table
   unloaded first (it reloads on the next infill job).
 * cancel a queued job: removed. Cancel a running one: the worker's flag is set and the lock is released only when the
   worker answers (``cancelled`` or ``result``), so the next job never starts on a half-freed GPU.
+* infill job fails with ``gpu_oom`` (after the worker's own ladder): the depth model is unloaded and the job
+  runs once more; the depth model reloads lazily on the next depth job.
 * infill worker dies: ``infill_failed``, no retry, depth worker untouched; the next infill job restarts it lazily.
 * infill worker left after idle: the next infill job starts a new process (not a failure).
 * depth worker dies: one retry after the restart (M2).
@@ -382,6 +384,19 @@ class Scheduler:
                 ERROR,
                 {"code": "infill_failed", "message": "the infill process died; try again"},
             )
+        if (
+            job.kind == "infill.run_crops"
+            and terminal.type == ERROR
+            and terminal.data.get("code") == "gpu_oom"
+            and not job.cancel_requested
+            and job.attempts <= MAX_RETRIES
+        ):
+            log.warning("infill out of memory: unloading the depth model and retrying once")
+            await self._hook(self.worker, "release_depth_model", {}, timeout=30.0)
+            job.state = "queued"
+            job._enqueued = time.perf_counter()
+            self._queue.append(job)  # keeps its sequence number: still first in its class
+            return
         if (
             not self._is_infill(job)
             and terminal.type == ERROR

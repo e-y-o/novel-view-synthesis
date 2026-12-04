@@ -26,10 +26,19 @@ class StubBackend:
     name = "stub"
     revision = "stub-1"
 
-    def __init__(self, step_delay_s: float = 0.0, fail_at: int | None = None, oom_at: int | None = None):
+    def __init__(
+        self,
+        step_delay_s: float = 0.0,
+        fail_at: int | None = None,
+        oom_at: int | None = None,
+        oom_runs: int = 0,
+    ):
         self.step_delay_s = step_delay_s
         self.fail_at = fail_at  # step index (0-based) at which run() raises InfillError
         self.oom_at = oom_at  # step index at which run() raises InfillOOM
+        self.oom_runs = oom_runs  # the first N run() calls raise InfillOOM (ladder tests)
+        self.calls: list[tuple] = []  # (what, value): runs, reclaim and low-memory calls
+        self._runs = 0
         self._loaded = False
 
     def load(self, progress: Callable[[str, float], None] | None = None) -> None:
@@ -39,6 +48,12 @@ class StubBackend:
 
     def unload(self) -> None:
         self._loaded = False
+
+    def reclaim(self) -> None:
+        self.calls.append(("reclaim", None))
+
+    def set_low_memory(self, on: bool) -> None:
+        self.calls.append(("low_memory", on))
 
     def is_loaded(self) -> bool:
         return self._loaded
@@ -75,6 +90,10 @@ class StubBackend:
         check_inputs(crop_rgb, crop_mask, params)
         if not self._loaded:
             self.load()
+        self._runs += 1
+        self.calls.append(("run", params.crop_size))
+        if self._runs <= self.oom_runs:
+            raise InfillOOM("stub out of memory")
         final, rng = self._fill(params)
         noise = np.random.default_rng(1234).random(final.shape, dtype=np.float32)
         every = params.preview_every
