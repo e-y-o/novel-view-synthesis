@@ -30,7 +30,7 @@ import {
 } from "../api/coverage";
 import type { PoseJson } from "../camera";
 import { viewParams } from "./viewParams";
-import { generating } from "./infill";
+import { estimateBlocked, generating } from "./infill";
 
 /** Hole fraction up to which the result is "calm"; also the default limit. Shared with the meter. */
 export const CALM_MAX = 0.12;
@@ -100,6 +100,8 @@ const PROBE_PITCH = 30;
 const LIMIT_ANIM_MS = 200;
 
 export { viewParams };
+
+estimateBlocked.fn = () => coverageView.value.stale;
 
 export class ViewerLogic {
   private readonly loop: LatestWinsLoop<PoseJson, { coverage: Coverage; ms: number }>;

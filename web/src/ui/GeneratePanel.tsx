@@ -251,6 +251,18 @@ export function GeneratePanel({ sessionId, filename, controller, pose, backgroun
                 ))}
               </select>
             </label>
+            <label
+              class="check"
+              title="Show the crop forming while it is generated (costs about nothing)"
+            >
+              <input
+                type="checkbox"
+                checked={o.preview}
+                onChange={(e) => setOpt({ preview: e.currentTarget.checked })}
+                data-testid="live-preview"
+              />
+              <span>Live preview</span>
+            </label>
             <label class="field">
               <span>Generator</span>
               <select aria-label="Generator" value="sdxl">
