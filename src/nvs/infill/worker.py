@@ -25,6 +25,7 @@ from PIL import Image
 
 from nvs.infill.backends.base import InfillCancelled, InfillError, InfillOOM
 from nvs.infill.composite import CompositeOptions
+from nvs.infill.ladder import FREEING_NOTE, Ladder, need_gib, preflight
 from nvs.infill.runner import cut_crop, run_plan  # noqa: F401  (cut_crop is re-exported for tests)
 from nvs.infill.tiling import Crop
 from nvs.worker.main import (
@@ -50,6 +51,7 @@ class InfillWorkerConfig:
     idle_seconds: float = DEFAULT_IDLE_MINUTES * 60
     model: str | None = None  # path or id (default: the pinned snapshot)
     step_delay_s: float = 0.0  # stub only
+    stub_oom_runs: int = 0  # stub only: the first N runs raise out-of-memory (ladder tests)
     vram_fraction: float = 0.92
 
 
@@ -64,7 +66,7 @@ class InfillState:
         if self.config.stub:
             from nvs.infill.backends.stub import StubBackend
 
-            return StubBackend(step_delay_s=self.config.step_delay_s)
+            return StubBackend(step_delay_s=self.config.step_delay_s, oom_runs=self.config.stub_oom_runs)
         from nvs.infill.backends.sdxl import SdxlBackend
 
         return SdxlBackend(path=self.config.model)
@@ -173,6 +175,25 @@ def _crop_from_dict(d: dict[str, Any]) -> Crop:
     )
 
 
+def _free_gib() -> float:
+    import torch
+
+    return torch.cuda.mem_get_info()[0] / 2**30
+
+
+def _preflight(ctx: JobContext, ladder: Ladder, size: int) -> None:
+    """Check free device memory (not totals: other programs count) before starting; cheap remedies first."""
+    short, free = preflight(size, _free_gib, ladder.reclaim)
+    if not short:
+        return
+    log.warning(
+        "only %.1f GiB free, %d px needs %.1f: starting in low-memory mode", free, size, need_gib(size)
+    )
+    ctx.progress(0.0, stage="crop", note=FREEING_NOTE)
+    ladder.set_low_memory(True)
+    ladder.low_memory = True
+
+
 @handler("infill.run_crops")
 def _run_crops(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     st: InfillState = ctx.state
@@ -201,6 +222,13 @@ def _run_crops(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         d = dict(d)
         ctx.progress(d.pop("pct"), stage="crop", **d)
 
+    ladder = Ladder(
+        backend.reclaim,
+        backend.set_low_memory,
+        notify=lambda note: ctx.progress(0.0, stage="crop", note=note),
+    )
+    if not st.config.stub:
+        _preflight(ctx, ladder, max((c.size for c in crops), default=1024))
     try:
         run = run_plan(
             image,
@@ -214,6 +242,7 @@ def _run_crops(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
             cancel=lambda: ctx.cancelled,
             on_crop_done=lambda img: _save_png(img, work / "current.png"),
             on_preview=on_preview if int(base.get("preview_every", 4)) > 0 else None,
+            ladder=ladder,
         )
     except InfillCancelled:
         raise JobCancelled from None

@@ -17,6 +17,7 @@ def run(coro):
 
 class two_workers:
     def __init__(self, tmp_path, **infill_kw):
+        tmp_path.mkdir(parents=True, exist_ok=True)
         self.root, self.work, self.img, self.mask = make_work(tmp_path)
         self.plan = plan_for(self.mask)
         self.depth = WorkerClient(WorkerConfig(stub=True))
@@ -321,3 +322,25 @@ def test_real_vram_timeline_infill_analyze_infill(tmp_path):
     )
     assert all(st == "result" for _, st, _ in results), results
     assert peak <= 15.25
+
+
+def test_infill_oom_unloads_the_depth_model_and_retries_once(tmp_path):
+    """Rung 4: the worker ladder fails (3 attempts for a 512 px crop), the scheduler frees the depth model and reruns."""
+
+    async def scenario(oom_runs):
+        async with two_workers(tmp_path / str(oom_runs), stub_oom_runs=oom_runs) as t:
+            s = t.sched
+            events: list = []
+            out = await s.submit(
+                "infill.run_crops", t.infill_payload(2), priority=Priority.INFILL, on_event=events.append
+            ).result()
+            echo = await s.submit("echo_sleep", sleep_job("d"), priority=Priority.RENDER).result()
+            return out, s.trace, events, echo
+
+    out, trace, events, echo = run(scenario(3))
+    assert out.ok and echo.ok
+    assert ("hook", "release_depth_model") in trace
+    assert any(e.data.get("note") for e in events if e.type == "progress")  # the ladder announced itself
+    out, trace, _, echo = run(scenario(99))  # still failing after rung 4: a clear error, no endless retry
+    assert out.status == "error" and out.error["code"] == "gpu_oom" and "tried" in out.error["message"]
+    assert trace.count(("hook", "release_depth_model")) == 1 and echo.ok

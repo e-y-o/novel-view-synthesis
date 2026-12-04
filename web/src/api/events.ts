@@ -24,6 +24,8 @@ export type ServerEvent =
       step?: number;
       steps?: number;
       eta_s?: number;
+      /** Set while the out-of-memory ladder or the pre-flight check does something. */
+      note?: string;
       est_s?: number;
       warnings?: string[];
       /** Plan stage: the output size and the stand-in image (available from here on). */

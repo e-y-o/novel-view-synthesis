@@ -60,11 +60,24 @@ class SdxlBackend:
                 pipe.enable_model_cpu_offload()
             else:
                 pipe.to("cuda")
+        pipe.vae.enable_tiling()  # measured: no time cost, 1536 drops from 15.0 to 11.8 GiB device peak
         pipe.set_progress_bar_config(disable=True)
         self._pipe = pipe
         self.load_seconds = time.perf_counter() - t0
         if progress:
             progress("load_model", 1.0)
+
+    def reclaim(self) -> None:
+        """Give cached GPU memory back (a rung of the OOM ladder, also the pre-flight remedy)."""
+        self._cleanup()
+
+    def set_low_memory(self, on: bool) -> None:
+        if self._pipe is None:
+            return
+        if on:
+            self._pipe.enable_attention_slicing()
+        else:
+            self._pipe.disable_attention_slicing()
 
     def unload(self) -> None:
         import torch
