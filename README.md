@@ -107,6 +107,8 @@ resident (`scripts/bench_infill_memory.py`); 20 steps:
 | 1280 | 10.4 s | 11.5 GiB | 3.8 GiB |
 | 1536 | 14.4 s | 11.8 GiB | 3.4 GiB |
 
+The missing areas are covered by up to six square tiles, at the photo's full resolution when six are enough and
+downscaled otherwise (about 7 s per tile at 1024, so up to about 45 s; the estimate shows it before you start).
 Without VAE tiling 1536 reaches 15.0 GiB, so tiling is always on. When the GPU runs out of memory (other programs use
 it too), each crop walks a ladder: clean up and retry, switch to attention slicing, run a smaller crop size, then the
 server unloads the depth model and tries the job once more, and only then reports `gpu_oom`. Before starting, the free
