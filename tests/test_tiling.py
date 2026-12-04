@@ -40,21 +40,22 @@ def test_empty_and_speck():
 
 
 @pytest.mark.parametrize(
-    "sl",
+    "sl,crops",
     [
-        (slice(700, 1400), slice(900, 903)),  # sliver
-        (slice(0, H), slice(1900, 1950)),  # band
-        (slice(600, 900), slice(800, 1100)),  # blob
-        (slice(0, H), slice(W * 3 // 4, W)),  # right quarter
+        ((slice(700, 1400), slice(900, 903)), 1),  # sliver
+        ((slice(0, H), slice(1900, 1950)), 2),  # band over the full height: two windows
+        ((slice(600, 900), slice(800, 1100)), 1),  # blob
+        ((slice(0, H), slice(W * 3 // 4, W)), 2),  # right quarter
     ],
 )
-def test_single_cluster_shapes(sl):
+def test_single_region_shapes_stay_at_full_resolution(sl, crops):
     m = blank()
     m[sl] = 255
     p = plan_crops(m)
     check_invariants(m, p)
-    assert len(p.crops) == 1 and p.refused is None
-    assert p.est_seconds == pytest.approx(7.0)
+    assert len(p.crops) == crops and p.refused is None
+    assert all(c.scale == 1.0 for c in p.crops)
+    assert p.est_seconds == pytest.approx(7.0 * crops)
 
 
 def test_small_hole_gets_context():
@@ -64,13 +65,38 @@ def test_small_hole_gets_context():
     assert c.size == c.box[2] - c.box[0] >= MIN_SIDE and c.scale == 1.0 and c.pad == (0, 0, 0, 0)
 
 
-def test_quarter_downscales_but_covers():
-    m = blank()
-    m[:, W * 3 // 4 :] = 255
+def frame_mask(h, w, strip, contours=True):
+    """Like a real disocclusion mask: out-of-frame strips on two borders plus thin contours."""
+    m = blank(h, w)
+    m[:, w - strip :] = 255
+    m[: strip // 3, :] = 255
+    if contours:
+        for x in range(w // 5, w - strip, w // 5):
+            m[h // 4 : h * 3 // 4, x : x + 12] = 255
+        m[h // 2 : h // 2 + 12, w // 6 : w * 3 // 4] = 255
+    return m
+
+
+@pytest.mark.parametrize("size,strip", [((1536, 2048), 220), ((3024, 4032), 430), ((5712, 4284), 450)])
+def test_frame_shaped_region_is_tiled_not_boxed(size, strip):
+    h, w = size
+    m = frame_mask(h, w, strip)
     p = plan_crops(m)
-    c = p.crops[0]
-    assert c.size == 1024 and c.scale < 1 and covered(m, p)
-    assert "large_hole" in p.warnings
+    check_invariants(m, p)
+    assert p.refused is None and 1 < len(p.crops) <= PlanOptions().max_crops
+    # the old planner made one crop of the whole picture (scale 0.5, 0.25, 0.18 here)
+    boxed = 1024 / max(h, w)
+    assert min(c.scale for c in p.crops) >= min(1.0, 1.9 * boxed)
+
+
+def test_resolution_is_the_highest_that_fits_the_crop_budget():
+    m = frame_mask(1536, 2048, 220)
+    assert all(c.scale == 1.0 for c in plan_crops(m).crops)
+    tight = plan_crops(m, PlanOptions(max_crops=2))
+    check_invariants(m, tight, PlanOptions(max_crops=2))
+    assert len(tight.crops) <= 2 and min(c.scale for c in tight.crops) < 1.0
+    wide = plan_crops(m, PlanOptions(crop_max=1536))
+    assert len(wide.crops) <= len(plan_crops(m).crops)
 
 
 def test_two_clusters_near_merge_far_split():
@@ -106,14 +132,15 @@ def test_image_smaller_than_crop_pads():
     check_invariants(m, p)
 
 
-def test_huge_hole_refused_and_big_hole_soft():
+def test_huge_hole_refused_and_big_hole_tiled():
     m = blank()
     m[:, : int(W * 0.75)] = 255
     assert plan_crops(m).refused == "holes_too_large"
     m = blank()
-    m[100:1400, 100:1500] = 255  # about 58 %: planned, but soft
+    m[100:1400, 100:1500] = 255  # about 58 %: planned in several crops, with warnings
     p = plan_crops(m)
-    assert p.refused is None and "soft_result" in p.warnings and "large_total" in p.warnings
+    assert p.refused is None and "large_hole" in p.warnings and "large_total" in p.warnings
+    check_invariants(m, p)
 
 
 def test_many_clusters_limited_to_max_crops():
@@ -123,7 +150,7 @@ def test_many_clusters_limited_to_max_crops():
             m[200 + i * 700 : 240 + i * 700, 200 + j * 800 : 240 + j * 800] = 255
     p = plan_crops(m)
     assert len(p.crops) <= 6 and covered(m, p)
-    assert "many_crops" in p.warnings and "merged_crops" in p.warnings
+    assert "many_crops" in p.warnings
 
 
 def test_order_largest_first_and_deterministic():
@@ -179,3 +206,26 @@ def test_performance_24mp():
     ms = (time.perf_counter() - t) * 1e3
     print(f"plan_crops 24 MP: {ms:.1f} ms, {len(p.crops)} crops")
     assert covered(m, p) and ms < 100
+
+
+def test_settle_leaves_the_overlap_for_the_later_tile_and_clears_everything_in_the_end():
+    from nvs.infill.runner import core_box, settle
+
+    m = frame_mask(1536, 2048, 220)
+    crops = plan_crops(m).crops
+    assert len(crops) > 1
+    assert core_box(crops[0], 2048, 1536) != (0, 0, 0, 0)
+    work = m.copy()
+    left_after_first = None
+    for k, c in enumerate(crops):
+        settle(work, c, crops[k + 1 :])
+        x0, y0, x1, y1 = core_box(c, 2048, 1536)
+        assert not work[y0:y1, x0:x1].any()  # a tile's centre is final
+        if k == 0:
+            left_after_first = int((work[c.box[1] : c.box[3], c.box[0] : c.box[2]] > 0).sum())
+    assert not work.any()  # every hole was filled by some tile
+    assert left_after_first > 0  # something was handed on to a later tile
+    single = work = m.copy()
+    settle(single, crops[0], [])  # no later tile: the whole box is final
+    x0, y0, x1, y1 = crops[0].box
+    assert not single[y0:y1, x0:x1].any()
