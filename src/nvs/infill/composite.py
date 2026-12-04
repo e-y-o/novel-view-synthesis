@@ -25,7 +25,7 @@ from PIL import Image
 
 from nvs.infill.tiling import Crop
 
-COMPOSITE_VERSION = 1
+COMPOSITE_VERSION = 2  # 2: the inpaint mask is dilated by 4 px (was 2), so cached results are not reused
 GAIN_MIN, GAIN_MAX = 0.5, 2.0
 RING_SAMPLE = 200_000  # ring pixels used for the statistics (random but fixed-seed subsample above this)
 

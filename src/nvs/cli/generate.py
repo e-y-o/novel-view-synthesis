@@ -290,7 +290,7 @@ def run_generate(args) -> GenerateReport:
         entry = SessionEntry((0, 0), meta, depth_res.depth, float(f_px))
         comp = compose_background(entry, session_dir, device, rgb, depth, cam, True, f_px, view)
         fill_u8 = _to_uint8(comp.image).transpose(1, 2, 0).copy()
-        mask_bool = inpaint_mask(comp.mask, 2).cpu().numpy()
+        mask_bool = inpaint_mask(comp.mask).cpu().numpy()
         classes = comp.holes.classes.cpu().numpy()
         cov = comp.holes.coverage
         del comp, rgb, depth, entry
