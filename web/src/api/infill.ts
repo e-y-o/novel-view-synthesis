@@ -156,10 +156,12 @@ export const generatedName = (renderName: string): string =>
   renderName.replace(/\.png$/, "-gen.png");
 
 export const WARNING_TEXT: Record<string, string> = {
-  large_hole: "A large area has to be invented: expect it to look made up.",
+  large_hole:
+    "A large area has to be invented: expect it to look made up. If it does, try another seed.",
   large_total: "More than 40 % of the picture is missing: a smaller move gives a better result.",
   soft_result: "The missing area is large next to the model's resolution: the result will be soft.",
   many_crops: "Several separate areas: this takes longer.",
   merged_crops: "Nearby areas were combined to keep the time down.",
-  out_of_frame: "Most of what is missing lies outside the photo's frame.",
+  out_of_frame:
+    "Most of what is missing lies outside the photo. The generator often adds objects that were not there, especially in plain sky: try again with another seed, or move less.",
 };

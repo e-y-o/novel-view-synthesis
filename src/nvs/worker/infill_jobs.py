@@ -2,7 +2,7 @@
 
 ``infill_compose`` renders the view at source resolution with the background layer (the M3 stand-in) and writes the
 files the infill worker reads under ``<session>/work/<job>/``: ``fill.png`` (stand-in, uint8), ``mask.png`` (binary
-inpaint mask: ``mask > 0.5`` dilated by ``dilate`` px), ``maskf.png`` (the float mask, 8 bit) and ``classes.png``
+inpaint mask: ``mask > 0.5`` dilated by ``dilate`` px, default 4), ``maskf.png`` (the float mask, 8 bit) and ``classes.png``
 (hole classes). ``infill_save`` writes the result PNG (source EXIF carried by ``save_image``) plus the stand-in and
 the blend mask next to it. Both run in the depth worker because the image helpers and the session GPU cache live here.
 """
@@ -23,7 +23,7 @@ from PIL import Image
 from nvs.core.camera import make_camera
 from nvs.core.depthmap import apply_relief
 from nvs.core.imageio import _to_uint8, load_image
-from nvs.infill.masks import inpaint_mask
+from nvs.infill.masks import MASK_DILATE_PX, inpaint_mask
 from nvs.infill.output import write_result
 from nvs.worker.main import JobContext, JobError, handler
 from nvs.worker.render_jobs import (
@@ -77,7 +77,7 @@ def infill_compose(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
     ctx.check_cancel()
     comp = compose_background(entry, session_dir, dev, rgb, depth, cam, True, f_px, view)
     ctx.check_cancel()
-    binary = inpaint_mask(comp.mask, int(payload.get("dilate", 2)))
+    binary = inpaint_mask(comp.mask, int(payload.get("dilate", MASK_DILATE_PX)))
     _save_png(_to_uint8(comp.image).transpose(1, 2, 0), work / "fill.png")
     _save_png((binary.cpu().numpy() * 255).astype(np.uint8), work / "mask.png")
     _save_png(_to_uint8(comp.mask), work / "maskf.png")

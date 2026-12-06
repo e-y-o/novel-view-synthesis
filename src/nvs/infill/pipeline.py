@@ -35,6 +35,7 @@ from PIL import Image
 from nvs.api.sessions import SessionStore
 from nvs.infill.composite import COMPOSITE_VERSION
 from nvs.infill.ladder import seconds_for
+from nvs.infill.masks import MASK_DILATE_PX
 from nvs.infill.model import MODEL_ID, MODEL_REVISION
 from nvs.infill.output import generation_info
 from nvs.infill.tiling import PLANNER_VERSION, PlanOptions, plan_crops
@@ -47,7 +48,6 @@ log = logging.getLogger("nvs.infill.pipeline")
 
 KEEP_RESULTS = 20  # stored infill results per session; the oldest are evicted
 INDEX_NAME = "infill-index.json"  # result key -> job id, in <session>/results/
-MASK_DILATE_PX = 2
 DEFAULT_SECONDS_PER_CROP = 7.0
 
 

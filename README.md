@@ -110,7 +110,12 @@ resident (`scripts/bench_infill_memory.py`); 20 steps:
 Without VAE tiling 1536 reaches 15.0 GiB, so tiling is always on. When the GPU runs out of memory (other programs use
 it too), each crop walks a ladder: clean up and retry, switch to attention slicing, run a smaller crop size, then the
 server unloads the depth model and tries the job once more, and only then reports `gpu_oom`. Before starting, the free
-device memory is checked. The 92 % cap is never raised; workers set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+device memory is checked.
+
+**When to expect bad results** (from the evaluation on real photos, `scripts/infill_eval.py`): thin areas hidden
+behind objects are usually filled convincingly. Large areas outside the photo, such as plain sky after a wide move,
+often get objects that were never there (poles, plants), and it depends on the seed: try again or move less. Chain-link
+fences and other fine repeated structures come out smeared. The 92 % cap is never raised; workers set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
 
 ## Web app
 
