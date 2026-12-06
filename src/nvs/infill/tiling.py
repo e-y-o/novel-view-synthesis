@@ -1,20 +1,21 @@
-"""Crop planner (M4/T04): which square crops SDXL has to run to cover a binary hole mask.
+"""Crop planner (M4/T04, rewritten after T12): which square crops SDXL has to run to cover a binary hole mask.
 
-Pure NumPy, deterministic, no GPU, no model. Policy (numbers in ``PlanOptions`` and the constants below):
+Pure NumPy, deterministic, no GPU, no model. Real disocclusion masks connect into one region as large as the photo
+(out-of-frame strips plus object contours), so the planner covers the **hole pixels** with square windows instead of
+boxing connected regions (the first version did that and made one 3.5x to 9x downscaled crop, or refused). Policy
+(numbers in ``PlanOptions`` and the constants below):
 
-1. The mask is clustered on a coarse grid (blocks of ``BLOCK`` px, dilated by half ``merge_gap_px``, 8-connected, so
-   clusters closer than ``merge_gap_px`` merge). Cells are a superset of the mask pixels, so every mask pixel of a
-   kept cluster lies inside its box. Clusters with fewer than ``min_hole_px`` mask pixels are dropped (specks).
-2. A cluster box grows by ``margin_frac`` per side (at least ``MIN_SIDE`` px), becomes a square centred on the cluster,
-   is snapped up to a multiple of ``multiple`` and shifted (not shrunk) into the image. If the image is smaller than the
-   square, the box is the whole extent and ``pad`` records the reflect padding.
-3. A square larger than ``crop_max`` is downscaled to ``crop_max`` (``scale < 1``); there is no tiling (M0 policy).
-4. Crops overlapping by more than ``OVERLAP_MERGE`` of the smaller one are merged; more than ``max_crops`` merges the
-   nearest pair until the limit holds.
-5. Crops run largest hole first (later crops see earlier results as context).
-6. Warnings are codes (``WARNINGS``). The plan is refused when the mask covers more than ``REFUSE_FRAC`` of the
-   image, or a crop needs ``scale < REFUSE_SCALE`` while its holes fill more than ``REFUSE_HOLE`` of its box (thin
-   bands over a large box are only ``soft_result``).
+1. Mask pixels are counted on a coarse grid. Groups closer than ``merge_gap_px`` with fewer than ``min_hole_px``
+   pixels are specks and ignored.
+2. Windows are chosen greedily (most uncovered hole pixels first, or sweeping from one end of a hole; the strategy
+   that needs the fewest windows wins). A window covers only its
+   core (``CONTEXT_FRAC`` of its side is kept as context on every side that is not the image border).
+3. The highest resolution that fits is used: windows of ``crop_max`` source pixels (scale 1) if at most ``max_crops``
+   of them cover everything, else larger windows downscaled to ``crop_max``, step by step (``SCALES``).
+4. A window whose holes are small shrinks around them (``margin_frac`` context, at least ``MIN_SIDE`` px).
+5. If the image is smaller than the window, the box is the whole extent and ``pad`` records the reflect padding.
+6. Crops run largest hole first (later crops see earlier results as context).
+7. Warnings are codes (``WARNINGS``). The plan is refused only when the mask covers more than ``REFUSE_FRAC``.
 """
 
 from __future__ import annotations
@@ -24,16 +25,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-PLANNER_VERSION = 1
+PLANNER_VERSION = 2
 
 BLOCK = 8  # clustering grid cell, source px
 MIN_SIDE = 512  # SDXL wants context
-OVERLAP_MERGE = 0.5
+CONTEXT_FRAC = 0.125  # of the window side, kept as context around the covered core
+SCALES = (1.0, 0.8, 0.667, 0.5, 0.4, 0.333, 0.25, 0.2, 0.167, 0.125, 0.1)
 LARGE_CROP_FRAC = 0.25  # hole share of a crop that is hallucinated by every model (M0)
 LARGE_TOTAL_FRAC = 0.40
 REFUSE_FRAC = 0.70
-REFUSE_SCALE = 0.25
-REFUSE_HOLE = 0.15
 SOFT_SCALE = 0.5
 MANY_CROPS = 3
 OUT_OF_FRAME_CLASS = 3
@@ -43,7 +43,6 @@ WARNINGS = (
     "large_hole",  # a crop has >= 25 % hole
     "large_total",  # more than 40 % of the image is hole
     "many_crops",  # more than 3 crops: the time estimate grows
-    "merged_crops",  # crops were merged to respect max_crops
     "out_of_frame",  # most of the hole is outside the photo (class 3)
 )
 
@@ -139,31 +138,17 @@ def _label(a: np.ndarray) -> tuple[np.ndarray, int]:
     return labels, len(uniq)
 
 
-def _clusters(mask: np.ndarray, o: PlanOptions) -> list[tuple[int, int, int, int, int]]:
-    """``[(x0, y0, x1, y1, pixels)]`` boxes in source px of the clusters with at least ``min_hole_px`` pixels."""
-    H, W = mask.shape
-    b = BLOCK
-    counts = _block_counts(mask, b)
+def _kept_cells(mask: np.ndarray, o: PlanOptions, b: int) -> np.ndarray:
+    """Hole pixels per ``b x b`` cell with specks (groups below ``min_hole_px``) removed."""
+    counts = _block_counts(mask, b).astype(np.int64)
     occ = counts > 0
     if not occ.any():
-        return []
+        return counts
     r = max(0, math.ceil(o.merge_gap_px / 2 / b))
     labels, n = _label(_dilate(occ, r))
-    out = []
-    ys, xs = np.nonzero(occ)
-    lab = labels[ys, xs]
-    cnt = counts[ys, xs].astype(np.int64)
-    for k in range(1, n + 1):
-        sel = lab == k
-        if not sel.any():
-            continue
-        px = int(cnt[sel].sum())
-        if px < o.min_hole_px:
-            continue
-        x0, x1 = int(xs[sel].min()) * b, min(W, (int(xs[sel].max()) + 1) * b)
-        y0, y1 = int(ys[sel].min()) * b, min(H, (int(ys[sel].max()) + 1) * b)
-        out.append((x0, y0, x1, y1, px))
-    return out
+    totals = np.bincount(labels.ravel(), weights=counts.ravel(), minlength=n + 1)
+    counts[totals[labels] < o.min_hole_px] = 0
+    return counts
 
 
 def _axis(c: float, s: int, dim: int) -> tuple[int, int, int, int]:
@@ -176,18 +161,78 @@ def _axis(c: float, s: int, dim: int) -> tuple[int, int, int, int]:
     return lo, lo + s, 0, 0
 
 
-def _make_crop(box: tuple[int, int, int, int], m: np.ndarray, o: PlanOptions) -> tuple[Crop, int]:
-    """Crop for a cluster box and its hole pixel count."""
+def _positions(cells: int, window: int, stride: int) -> np.ndarray:
+    last = cells - window
+    pos = np.arange(0, last + 1, stride)
+    return pos if pos[-1] == last else np.append(pos, last)
+
+
+def _cover(
+    counts: np.ndarray, side: int, b: int, limit: int, sweep: str | None = None
+) -> list[tuple[int, int, tuple]] | None:
+    """Greedy cover of the hole cells with windows of ``side`` source px: ``[(cell_x, cell_y, bbox_px)]`` in the
+    order chosen, or ``None`` if more than ``limit`` windows are needed. ``bbox_px`` bounds the cells each covers.
+
+    ``sweep=None`` takes the window with the most uncovered pixels. ``"row"`` / ``"col"`` take the best window among
+    those that contain the first uncovered cell (scanning by rows / columns), which works inwards from one end of a
+    long hole instead of starting in its middle and leaving a sliver at both ends."""
+    gh, gw = counts.shape
+    tw, th = min(gw, max(1, side // b)), min(gh, max(1, side // b))
+    cm = int(round(side * CONTEXT_FRAC / b))
+    xs = _positions(gw, tw, max(1, tw // 16))
+    ys = _positions(gh, th, max(1, th // 16))
+    # core of the window at each position: no context margin on a side that is the image border
+    cx0 = xs + np.where(xs > 0, cm, 0)
+    cx1 = xs + tw - np.where(xs + tw < gw, cm, 0)
+    cy0 = ys + np.where(ys > 0, cm, 0)
+    cy1 = ys + th - np.where(ys + th < gh, cm, 0)
+    left = counts.copy()
+    chosen: list[tuple[int, int, tuple]] = []
+    while left.any():
+        if len(chosen) == limit:
+            return None
+        integral = np.zeros((gh + 1, gw + 1), np.int64)
+        np.cumsum(np.cumsum(left, axis=0), axis=1, out=integral[1:, 1:])
+        score = (
+            integral[np.ix_(cy1, cx1)]
+            - integral[np.ix_(cy0, cx1)]
+            - integral[np.ix_(cy1, cx0)]
+            + integral[np.ix_(cy0, cx0)]
+        )
+        if sweep is not None:
+            if sweep == "row":
+                ay = int(np.argmax(left.any(axis=1)))
+                ax = int(np.argmax(left[ay] > 0))
+            else:
+                ax = int(np.argmax(left.any(axis=0)))
+                ay = int(np.argmax(left[:, ax] > 0))
+            holds = ((cy0 <= ay) & (ay < cy1))[:, None] & ((cx0 <= ax) & (ax < cx1))[None, :]
+            score = np.where(holds, score, -1)
+        best = int(score.max())
+        if best <= 0:
+            return None  # a hole no core can reach (window smaller than the context margins)
+        ties = np.argwhere(score == best)
+        iy, ix = ties[len(ties) // 2]  # the middle of the plateau: the holes sit away from the window edge
+        core = (slice(cy0[iy], cy1[iy]), slice(cx0[ix], cx1[ix]))
+        rows, cols = np.nonzero(left[core])
+        bbox = (
+            int(cx0[ix] + cols.min()) * b,
+            int(cy0[iy] + rows.min()) * b,
+            int(cx0[ix] + cols.max() + 1) * b,
+            int(cy0[iy] + rows.max() + 1) * b,
+        )
+        chosen.append((int(xs[ix]), int(ys[iy]), bbox))
+        left[core] = 0
+    return chosen
+
+
+def _crop_at(centre: tuple[float, float], s: int, m: np.ndarray, o: PlanOptions) -> tuple[Crop, int]:
+    """A crop of padded side ``s`` source px centred on ``centre`` (shifted into the image) and its hole pixels."""
     H, W = m.shape
-    x0, y0, x1, y1 = box
-    side = max(x1 - x0, y1 - y0)
-    s = max(MIN_SIDE, math.ceil(side * (1 + 2 * o.margin_frac)))
-    s = math.ceil(s / o.multiple) * o.multiple
     size = min(s, o.crop_max)
-    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    ax0, ax1, pl, pr = _axis(cx, s, W)
-    ay0, ay1, pt, pb = _axis(cy, s, H)
-    holes = int(m[ay0:ay1, ax0:ax1].sum())
+    ax0, ax1, pl, pr = _axis(centre[0], s, W)
+    ay0, ay1, pt, pb = _axis(centre[1], s, H)
+    holes = int(np.count_nonzero(m[ay0:ay1, ax0:ax1]))
     crop = Crop(
         box=(ax0, ay0, ax1, ay1),
         size=size,
@@ -198,24 +243,12 @@ def _make_crop(box: tuple[int, int, int, int], m: np.ndarray, o: PlanOptions) ->
     return crop, holes
 
 
+def _snap(value: float, multiple: int) -> int:
+    return math.ceil(value / multiple) * multiple
+
+
 def _area(c: Crop) -> int:
     return (c.box[2] - c.box[0]) * (c.box[3] - c.box[1])
-
-
-def _overlap(a: tuple, b: tuple) -> float:
-    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
-    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    area = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
-    return ix * iy / area if area else 0.0
-
-
-def _union(a: tuple, b: tuple) -> tuple[int, int, int, int]:
-    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
-
-
-def _centre(it: tuple) -> tuple[float, float]:
-    bx = it[0].box
-    return ((bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2)
 
 
 def plan_crops(
@@ -229,57 +262,61 @@ def plan_crops(
     o = options
     m = np.ascontiguousarray(mask > 0)
     H, W = m.shape
-    total = int(m.sum())
+    total = int(np.count_nonzero(m))
     plan = Plan()
     if total == 0:
         return plan
     if total / float(H * W) > REFUSE_FRAC:
         plan.refused = "holes_too_large"
         return plan
-    boxes = [c[:4] for c in _clusters(m, o)]
-    if not boxes:
+    b = BLOCK if H * W <= 8_000_000 else 2 * BLOCK
+    counts = _kept_cells(m, o, b)
+    if not counts.any():
         return plan
-    items = [(*_make_crop(bx, m, o), bx) for bx in boxes]  # (crop, holes, cluster box)
-
-    merged = False
-    while True:  # crops overlapping by more than half: one crop for both clusters
-        pair = next(
-            (
-                (i, j)
-                for i in range(len(items))
-                for j in range(i + 1, len(items))
-                if _overlap(items[i][0].box, items[j][0].box) > OVERLAP_MERGE
-            ),
-            None,
-        )
-        if pair is None:
+    # all holes fit around one point: one crop sized to them (never larger than needed)
+    ys, xs = np.nonzero(counts)
+    bbox = (
+        int(xs.min()) * b,
+        int(ys.min()) * b,
+        min(W, int(xs.max() + 1) * b),
+        min(H, int(ys.max() + 1) * b),
+    )
+    extent = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
+    whole = max(MIN_SIDE, _snap(extent * (1 + 2 * o.margin_frac), o.multiple))
+    centre = ((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
+    items: list[tuple[Crop, int]] = []
+    if whole <= o.crop_max:
+        items = [_crop_at(centre, whole, m, o)]
+    else:
+        for scale in SCALES:
+            side = _snap(o.crop_max / scale, o.multiple)
+            covers = [_cover(counts, side, b, o.max_crops, sweep) for sweep in (None, "row", "col")]
+            cover = min((c for c in covers if c is not None), key=len, default=None)  # fewest windows wins
+            if cover is None:
+                continue
+            for cx, cy, (x0, y0, x1, y1) in cover:
+                need = max(x1 - x0, y1 - y0)
+                small = max(MIN_SIDE, _snap(need * (1 + 2 * o.margin_frac), o.multiple))
+                if small < side:  # the holes of this window are compact: look closer
+                    items.append(_crop_at(((x0 + x1) / 2, (y0 + y1) / 2), small, m, o))
+                else:
+                    middle = (cx * b + min(side, W) / 2, cy * b + min(side, H) / 2)
+                    items.append(_crop_at(middle, side, m, o))
             break
-        bx = _union(items[pair[0]][2], items[pair[1]][2])
-        items = [it for k, it in enumerate(items) if k not in pair] + [(*_make_crop(bx, m, o), bx)]
-    while len(items) > o.max_crops:  # nearest pair of crops (by centre distance) merges
-        best = min(
-            ((i, j) for i in range(len(items)) for j in range(i + 1, len(items))),
-            key=lambda ij: math.dist(_centre(items[ij[0]]), _centre(items[ij[1]])),
-        )
-        bx = _union(items[best[0]][2], items[best[1]][2])
-        items = [it for k, it in enumerate(items) if k not in best] + [(*_make_crop(bx, m, o), bx)]
-        merged = True
+        if not items:
+            plan.refused = "holes_too_large"
+            return plan
     items.sort(key=lambda it: (-it[1], it[0].box[1], it[0].box[0]))
     crops = [it[0] for it in items]
-    if any(c.scale < REFUSE_SCALE and it[1] / _area(c) > REFUSE_HOLE for it in items for c in [it[0]]):
-        plan.refused = "holes_too_large"
-        return plan
     w = plan.warnings
     if min(c.scale for c in crops) < SOFT_SCALE:
         w.append("soft_result")
-    if any(it[1] / _area(it[0]) >= LARGE_CROP_FRAC for it in items):
+    if any(holes / _area(c) >= LARGE_CROP_FRAC for c, holes in items):
         w.append("large_hole")
     if total / float(H * W) > LARGE_TOTAL_FRAC:
         w.append("large_total")
     if len(crops) > MANY_CROPS:
         w.append("many_crops")
-    if merged:
-        w.append("merged_crops")
     if classes is not None and (classes == OUT_OF_FRAME_CLASS)[m].mean() > 0.5:
         w.append("out_of_frame")
     plan.crops = crops
